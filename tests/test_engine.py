@@ -68,7 +68,8 @@ def flat(price=100.0):
 
 
 def _run(settings, md, signals, start=D1, end=D2, underlyings=("NIFTY",), **risk):
-    s = replace(settings, risk=replace(settings.risk, **risk)) if risk else settings
+    risk = {"capital": 100000.0, **risk}  # scenarios below are sized for Rs 1 lakh, independent of settings.toml
+    s = replace(settings, risk=replace(settings.risk, **risk))
     return run_backtest(md, Scripted(signals), s, LOTS, start, end, list(underlyings))
 
 
@@ -187,8 +188,8 @@ def test_equity_compounds_across_days(settings):
     md.add_day("NIFTY", D2, 120, up)
     r = _run(settings, md, {("NIFTY", "09:40"): CE}, end=D2 + timedelta(days=1))
     d = r.daily.set_index("day")
-    assert d.loc[D1, "start_equity"] == settings.risk.capital
-    assert d.loc[D2, "start_equity"] == pytest.approx(settings.risk.capital + d.loc[D1, "net_pnl"])
+    assert d.loc[D1, "start_equity"] == 100000.0
+    assert d.loc[D2, "start_equity"] == pytest.approx(100000.0 + d.loc[D1, "net_pnl"])
 
 
 def test_two_losses_in_a_row_stop_the_day(settings):
