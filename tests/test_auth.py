@@ -103,3 +103,23 @@ def test_bad_totp_secret_raises_auth_error(tmp_path):
     with pytest.raises(DhanAuthError, match="TOTP secret"):
         tp.get()
     assert calls == []
+
+
+def test_login_network_error_is_retryable(tmp_path):
+    from optagent.dhan.errors import DhanServerError
+
+    def handler(request):
+        raise httpx.ConnectError("wifi still reconnecting")
+
+    tp = TokenProvider(_creds(), tmp_path / "t.json", httpx.Client(transport=httpx.MockTransport(handler)))
+    with pytest.raises(DhanServerError):
+        tp.get()
+
+
+def test_login_5xx_is_retryable(tmp_path):
+    from optagent.dhan.errors import DhanServerError
+
+    tp = TokenProvider(_creds(), tmp_path / "t.json",
+                       httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(503))))
+    with pytest.raises(DhanServerError):
+        tp.get()

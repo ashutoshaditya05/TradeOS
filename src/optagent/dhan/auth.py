@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import pyotp
 
-from optagent.dhan.errors import DhanAuthError
+from optagent.dhan.errors import DhanAuthError, DhanServerError
 
 log = logging.getLogger(__name__)
 
@@ -109,7 +109,10 @@ class TokenProvider:
         try:
             resp = self._http.post(LOGIN_URL, params=params)
         except httpx.HTTPError as exc:
-            raise DhanAuthError(f"login request failed: {type(exc).__name__}") from exc
+            # Network trouble (e.g. Wi-Fi still reconnecting after wake): retryable, not a bad credential.
+            raise DhanServerError(f"login request failed: {type(exc).__name__}") from exc
+        if resp.status_code >= 500 or resp.status_code == 429:
+            raise DhanServerError(f"login temporarily unavailable (HTTP {resp.status_code})")
         body = {}
         try:
             body = resp.json()

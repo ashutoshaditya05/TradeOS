@@ -191,3 +191,46 @@ def test_input_error_is_not_a_data_error():
     with pytest.raises(DhanInputError) as info:
         raise_for_dhan_error(400, {"errorCode": "DH-905", "errorMessage": "bad values"})
     assert not isinstance(info.value, DhanDataError)
+
+
+def test_refresh_network_error_is_retried_with_backoff():
+    class FlakyTokens(FakeTokens):
+        def refresh(self):
+            self.refreshes += 1
+            if self.refreshes == 1:
+                raise DhanServerError("login: ConnectError")
+            self.token = "tok-new"
+            return self.token
+
+    captured: list = []
+    queue = [httpx.Response(401, json={"errorCode": "DH-901", "errorMessage": "expired"}), OK_CHAIN]
+
+    def handler(request):
+        captured.append(request)
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    clock = MonoClock()
+    tokens = FlakyTokens()
+    c = DhanClient("1100", tokens, httpx.Client(transport=httpx.MockTransport(handler)),
+                   sleep=clock.sleep, monotonic=clock.monotonic)
+    assert c.option_chain(13, "IDX_I", date(2026, 11, 17))["status"] == "success"
+    assert tokens.refreshes == 2 and 1.0 in clock.slept
+    assert captured[-1].headers["access-token"] == "tok-new"
+
+
+def test_token_get_network_error_is_retried():
+    class FlakyGet(FakeTokens):
+        def __init__(self):
+            super().__init__()
+            self.gets = 0
+
+        def get(self):
+            self.gets += 1
+            if self.gets == 1:
+                raise DhanServerError("login: ConnectError")
+            return self.token
+
+    clock = MonoClock()
+    c = DhanClient("1100", FlakyGet(), httpx.Client(transport=httpx.MockTransport(lambda r: OK_CHAIN)),
+                   sleep=clock.sleep, monotonic=clock.monotonic)
+    assert c.option_chain(13, "IDX_I", date(2026, 11, 17))["status"] == "success"

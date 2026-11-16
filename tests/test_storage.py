@@ -77,3 +77,32 @@ def test_compact_missing_partition_returns_none(tmp_path):
 def test_read_missing_dataset_returns_empty(tmp_path):
     out = ParquetStore(tmp_path).read("nothing_here")
     assert isinstance(out, pd.DataFrame) and out.empty
+
+
+def test_compact_handles_int_double_drift(tmp_path):
+    st = ParquetStore(tmp_path)
+    st.write(pd.DataFrame({"q": [1, 2]}), "snapshots", PART, "a")
+    st.write(pd.DataFrame({"q": [3.5]}), "snapshots", PART, "b")
+    st.compact("snapshots", PART)
+    assert sorted(st.read("snapshots").q) == [1.0, 2.0, 3.5]
+
+
+def test_compact_rerun_after_partial_delete_no_duplicates(tmp_path):
+    st = ParquetStore(tmp_path)
+    for i in range(3):
+        st.write(_df(1, 15 + i), "snapshots", PART, f"09{15 + i}")
+    folder = tmp_path / "snapshots" / "idx=NIFTY" / "day=2026-11-16"
+    leftover = (folder / "0916.parquet").read_bytes()
+    st.compact("snapshots", PART)
+    (folder / "0916.parquet").write_bytes(leftover)  # a delete that failed (file locked) after the merge
+    st.compact("snapshots", PART)
+    assert len(st.read("snapshots")) == 3
+    assert [p.name for p in folder.iterdir()] == ["data.parquet"]
+
+
+def test_exists_true_for_compacted_name(tmp_path):
+    st = ParquetStore(tmp_path)
+    st.write(_df(1), "snapshots", PART, "0915_20261117")
+    st.compact("snapshots", PART)
+    assert st.exists("snapshots", PART, "0915_20261117")
+    assert not st.exists("snapshots", PART, "0916_20261117")

@@ -133,3 +133,71 @@ def test_frozen_spot_during_closing_auction_is_not_an_alarm(settings, tmp_path):
     client.spot_fn = lambda ts: 25220.05 if ts.time() >= time(15, 12) else normal(ts)
     rec.run_day()
     assert health.state("NIFTY") == "OK"
+
+
+def _status(tmp_path):
+    import json
+    return json.loads((tmp_path / "status.json").read_text())
+
+
+def test_late_wake_does_not_mislabel(settings, tmp_path):
+    # PC sleeps through 09:15; the wait for 09:15:05 actually returns at 10:30:00.
+    rec, client, store, health, clock = _setup(settings, tmp_path, datetime(2026, 11, 17, 9, 0, tzinfo=IST))
+    real_sleep = clock.sleep
+    state = {"first": True}
+
+    def sleepy(s):
+        if state["first"]:
+            state["first"] = False
+            clock.t = datetime(2026, 11, 17, 10, 30, 0, tzinfo=IST)
+        else:
+            real_sleep(s)
+
+    rec._sleep = sleepy
+    rec.run_day()
+    out = store.read("snapshots")
+    assert out.ts.min() == datetime(2026, 11, 17, 10, 30, tzinfo=IST)
+    assert not store.exists("snapshots", {"idx": "NIFTY", "day": "2026-11-17"}, "0915_20261117")
+    assert ((out.fetched_at - out.ts).dt.total_seconds() <= 45).all()
+
+
+def test_slow_calls_skip_minutes_loudly(settings, tmp_path):
+    rec, client, store, health, clock = _setup(settings, tmp_path, datetime(2026, 11, 17, 15, 30, tzinfo=IST))
+    client.call_delay = 35.0
+    rec.run_day()
+    out = store.read("snapshots")
+    assert ((out.fetched_at - out.ts).dt.total_seconds() <= 45).all()
+    assert "late" in (_status(tmp_path)["NIFTY"]["last_error"] or "") or "skipped" in (
+        _status(tmp_path)["NIFTY"]["last_error"] or "")
+
+
+def test_empty_chain_is_a_failure(settings, tmp_path):
+    rec, client, store, *_ = _setup(settings, tmp_path, datetime(2026, 11, 17, 15, 40, tzinfo=IST))
+    client.chain_fn = lambda ts: {"status": "success", "data": {"last_price": 25220.0, "oc": {}}}
+    assert rec.run_day() == 0
+    assert store.read("snapshots").empty
+    assert "empty" in _status(tmp_path)["NIFTY"]["last_error"]
+
+
+def test_zero_spot_is_a_failure(settings, tmp_path):
+    from tests.fakes import make_chain
+    rec, client, store, *_ = _setup(settings, tmp_path, datetime(2026, 11, 17, 15, 40, tzinfo=IST))
+    client.chain_fn = lambda ts: {**make_chain(0.0, range(25000, 25501, 50)),
+                                  "data": {**make_chain(0.0, range(25000, 25501, 50))["data"], "last_price": 0}}
+    assert rec.run_day() == 0
+    assert "spot" in _status(tmp_path)["NIFTY"]["last_error"]
+
+
+def test_compaction_failure_does_not_raise(settings, tmp_path, monkeypatch):
+    rec, client, store, *_ = _setup(settings, tmp_path, datetime(2026, 11, 17, 15, 44, tzinfo=IST), all_indices=True)
+    real = store.compact
+
+    def flaky(dataset, partition):
+        if partition["idx"] == "NIFTY":
+            raise OSError("file in use")
+        return real(dataset, partition)
+
+    monkeypatch.setattr(store, "compact", flaky)
+    assert rec.run_day() > 0
+    folder = tmp_path / "snapshots" / "idx=SENSEX" / "day=2026-11-17"
+    assert [p.name for p in folder.iterdir()] == ["data.parquet"]

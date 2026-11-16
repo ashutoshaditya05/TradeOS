@@ -14,6 +14,9 @@ OPTION_CHAIN_COLUMNS = [
     "ltp", "bid", "bid_qty", "ask", "ask_qty", "oi", "prev_oi", "volume",
     "iv", "delta", "gamma", "theta", "vega",
 ]
+# Fixed dtypes so minute files never disagree (an occasional null would otherwise turn int64 into double).
+CHAIN_FLOAT_COLUMNS = ["spot", "strike", "ltp", "bid", "bid_qty", "ask", "ask_qty", "oi", "prev_oi", "volume",
+                       "iv", "delta", "gamma", "theta", "vega"]
 CANDLE_COLUMNS = ["ts", "open", "high", "low", "close", "volume", "oi"]
 ROLLING_COLUMNS = [
     "ts", "underlying", "option_type", "offset", "strike", "spot",
@@ -66,7 +69,10 @@ def parse_option_chain(raw: dict, underlying: str, expiry: date, ts: datetime,
                 "delta": _num(greeks, "delta"), "gamma": _num(greeks, "gamma"),
                 "theta": _num(greeks, "theta"), "vega": _num(greeks, "vega"),
             })
-    return pd.DataFrame(rows, columns=OPTION_CHAIN_COLUMNS)
+    df = pd.DataFrame(rows, columns=OPTION_CHAIN_COLUMNS)
+    df[CHAIN_FLOAT_COLUMNS] = df[CHAIN_FLOAT_COLUMNS].astype("float64")
+    df["security_id"] = df["security_id"].astype("Int64")
+    return df
 
 
 def parse_candles(raw: dict) -> pd.DataFrame:

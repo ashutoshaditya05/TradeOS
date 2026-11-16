@@ -17,6 +17,8 @@ log = logging.getLogger(__name__)
 
 DATASET = "snapshots"
 HALTING_ERRORS = (DhanAccessError, DhanAuthError)
+# A snapshot scheduled for hh:mm:05 must be in hand by hh:mm:45, otherwise it is not labelled hh:mm.
+LATE_TOLERANCE = timedelta(seconds=40)
 
 
 class Recorder:
@@ -64,16 +66,32 @@ class Recorder:
             t = next_snapshot_time(cursor, self._s)
             if t is None or t.astimezone(tz).date() != day:
                 break
+            if last is not None and (t - last) > timedelta(minutes=1):
+                skipped = int((t - last).total_seconds() // 60) - 1
+                self._missed(f"skipped {skipped} minute(s) between {last:%H:%M} and {t:%H:%M}")
             wait = (t - self._now()).total_seconds()
             if wait > 0:
                 self._sleep(wait)
-            written += self.snapshot_once(t, expiries)
+            late = self._now() - t
+            if late > LATE_TOLERANCE:
+                self._missed(f"late by {late.total_seconds():.0f}s for {t:%H:%M} (PC asleep or busy?)")
+            else:
+                written += self.snapshot_once(t, expiries)
             last = t
 
         for name in self._s.indices:
-            self._store.compact(DATASET, {"idx": name, "day": day.isoformat()})
+            try:
+                self._store.compact(DATASET, {"idx": name, "day": day.isoformat()})
+            except Exception as exc:  # noqa: BLE001 - never let compaction block end-of-day candles
+                log.error("%s compaction failed for %s: %r", name, day, exc)
+                self._health.record_failure(name, f"compaction failed: {exc}")
         log.info("recording finished for %s: %d snapshot files", day, written)
         return written
+
+    def _missed(self, why: str) -> None:
+        log.warning("snapshot missed: %s", why)
+        for name in self._s.indices:
+            self._health.record_failure(name, why)
 
     def snapshot_once(self, ts: datetime, expiries: dict[str, list[date]]) -> int:
         minute = ts.astimezone(self._s.timezone).replace(second=0, microsecond=0)
@@ -89,13 +107,26 @@ class Recorder:
                 file_name = f"{minute:%H%M}_{expiry:%Y%m%d}"
                 if self._store.exists(DATASET, part, file_name):
                     continue
+                if self._now() - ts > LATE_TOLERANCE:
+                    error = f"late: {expiry} snapshot for {minute:%H:%M} not started in time"
+                    break
                 try:
                     raw = self._client.option_chain(spec.security_id, spec.underlying_seg, expiry)
+                    fetched_at = self._now()
+                    if fetched_at - ts > LATE_TOLERANCE:
+                        error = f"late: {expiry} snapshot for {minute:%H:%M} arrived at {fetched_at:%H:%M:%S}"
+                        break
+                    raw_spot = (raw.get("data") or {}).get("last_price")
+                    if not raw_spot or float(raw_spot) <= 0:
+                        raise ValueError(f"bad spot {raw_spot!r} in option chain")
                     df = parse_option_chain(raw, name, expiry, minute, self._s.snapshot_strikes_each_side)
+                    if df.empty:
+                        raise ValueError("empty option chain")
+                    df["fetched_at"] = fetched_at
                     self._store.write(df, DATASET, part, file_name)
                     written += 1
                     if spot is None:
-                        spot = float((raw.get("data") or {}).get("last_price"))
+                        spot = float(raw_spot)
                 except HALTING_ERRORS as exc:
                     self._health.halt(f"{type(exc).__name__}: {exc}")
                     raise

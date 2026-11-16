@@ -7,6 +7,7 @@ must never reuse those names.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -17,11 +18,29 @@ import pyarrow.parquet as pq
 
 IST = "Asia/Kolkata"
 COMPACT_NAME = "data"
+# data.parquet remembers which minute files it already holds, so a re-run never merges them twice
+# and exists() still answers True for them after compaction.
+MERGED_KEY = b"optagent.merged_files"
 
 
 class ParquetStore:
     def __init__(self, root: Path):
         self.root = Path(root)
+        self._merged_cache: dict[Path, tuple[int, frozenset[str]]] = {}
+
+    def _merged_names(self, folder: Path) -> frozenset[str]:
+        target = folder / f"{COMPACT_NAME}.parquet"
+        try:
+            mtime = target.stat().st_mtime_ns
+        except FileNotFoundError:
+            return frozenset()
+        cached = self._merged_cache.get(target)
+        if cached and cached[0] == mtime:
+            return cached[1]
+        meta = pq.read_schema(target).metadata or {}
+        names = frozenset(json.loads(meta[MERGED_KEY])) if MERGED_KEY in meta else frozenset()
+        self._merged_cache[target] = (mtime, names)
+        return names
 
     def _folder(self, dataset: str, partition: dict[str, str]) -> Path:
         folder = self.root / dataset
@@ -33,7 +52,9 @@ class ParquetStore:
         return self._folder(dataset, partition) / f"{name}.parquet"
 
     def exists(self, dataset: str, partition: dict[str, str], name: str) -> bool:
-        return self._path(dataset, partition, name).exists()
+        if self._path(dataset, partition, name).exists():
+            return True
+        return name in self._merged_names(self._folder(dataset, partition))
 
     def write(self, df: pd.DataFrame, dataset: str, partition: dict[str, str], name: str,
               overwrite: bool = False) -> Path:
@@ -70,15 +91,21 @@ class ParquetStore:
         if not folder.exists():
             return None
         target = folder / f"{COMPACT_NAME}.parquet"
-        files = sorted(folder.glob("*.parquet"))
-        if not files or files == [target]:
-            return target if target.exists() else None
-        # ParquetFile.read() skips dataset discovery, ~50x faster than read_table() per file.
-        table = pa.concat_tables([pq.ParquetFile(f).read() for f in files], promote_options="default")
-        tmp = target.with_name(target.name + ".tmp")
-        pq.write_table(table, tmp)
-        os.replace(tmp, target)
-        for f in files:
-            if f != target:
-                f.unlink()
-        return target
+        merged = set(self._merged_names(folder))
+        sources = [f for f in sorted(folder.glob("*.parquet")) if f != target]
+        to_merge = [f for f in sources if f.stem not in merged]
+        leftovers = [f for f in sources if f.stem in merged]  # already inside data.parquet (failed delete)
+        if to_merge:
+            # ParquetFile.read() skips dataset discovery, ~50x faster than read_table() per file.
+            tables = ([pq.ParquetFile(target).read()] if target.exists() else []) + [
+                pq.ParquetFile(f).read() for f in to_merge]
+            table = pa.concat_tables(tables, promote_options="permissive")
+            merged |= {f.stem for f in to_merge}
+            meta = dict(table.schema.metadata or {})
+            meta[MERGED_KEY] = json.dumps(sorted(merged)).encode()
+            tmp = target.with_name(target.name + ".tmp")
+            pq.write_table(table.replace_schema_metadata(meta), tmp)
+            os.replace(tmp, target)
+        for f in to_merge + leftovers:
+            f.unlink()
+        return target if target.exists() else None

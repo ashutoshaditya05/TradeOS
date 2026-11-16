@@ -101,3 +101,14 @@ def test_check_session_times_flags_utc_offset():
         check_session_times(bad)
     check_session_times(pd.DataFrame({"ts": [datetime(2026, 11, 16, 9, 15, tzinfo=IST)]}))
     check_session_times(pd.DataFrame({"ts": pd.Series([], dtype="datetime64[ns, Asia/Kolkata]")}))
+
+
+def test_parse_option_chain_fixed_dtypes():
+    raw = make_chain(25640.0, [25600, 25650])
+    raw["data"]["oc"]["25650.000000"]["ce"]["top_bid_quantity"] = None
+    df = parse_option_chain(raw, "NIFTY", date(2026, 11, 17), TS, strikes_each_side=5)
+    clean = parse_option_chain(make_chain(25640.0, [25600, 25650]), "NIFTY", date(2026, 11, 17), TS, 5)
+    for frame in (df, clean):
+        for col in ("ltp", "bid", "bid_qty", "ask", "ask_qty", "oi", "prev_oi", "volume", "iv", "delta"):
+            assert frame[col].dtype == "float64", col
+        assert str(frame.security_id.dtype) == "Int64"

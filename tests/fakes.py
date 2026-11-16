@@ -87,6 +87,8 @@ class FakeDhanClient:
         self.spot_fn = self._default_spot
         self.intraday_fn = None
         self.rolling_fn = None
+        self.chain_fn = None  # optional: ts -> raw option chain body
+        self.call_delay = 0.0  # seconds each option_chain call takes (advances the fake clock)
 
     def _record(self, name: str, **kw) -> None:
         if self.clock is not None:
@@ -111,7 +113,12 @@ class FakeDhanClient:
 
     def option_chain(self, underlying_id: int, underlying_seg: str, expiry: date) -> dict:
         self._record("option_chain", underlying_id=underlying_id, underlying_seg=underlying_seg, expiry=expiry)
-        spot = self.spot_fn(self.clock.now() if self.clock else datetime.now())
+        now = self.clock.now() if self.clock else datetime.now()
+        if self.clock is not None and self.call_delay:
+            self.clock.sleep(self.call_delay)
+        if self.chain_fn is not None:
+            return self.chain_fn(now)
+        spot = self.spot_fn(now)
         atm = round(spot / 50) * 50
         return make_chain(spot, range(atm - 1000, atm + 1001, 50))
 

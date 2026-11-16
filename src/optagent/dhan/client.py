@@ -66,14 +66,18 @@ class DhanClient:
         identical_key = path + json.dumps(body, sort_keys=True) if path in IDENTICAL_THROTTLED_PATHS else None
         attempt = 0
         auth_retried = False
+        force_refresh = False
         while True:
             self._throttle(identical_key)
             try:
+                # Token calls sit inside the try so a network error during login gets the same backoff.
+                token = self._tokens.refresh() if force_refresh else self._tokens.get()
+                force_refresh = False
                 resp = self._http.post(
                     self._base_url + path,
                     json=body,
                     headers={
-                        "access-token": self._tokens.get(),
+                        "access-token": token,
                         "client-id": self._client_id,
                         "Content-Type": "application/json",
                         "Accept": "application/json",
@@ -89,8 +93,8 @@ class DhanClient:
                 if auth_retried:
                     raise
                 auth_retried = True
+                force_refresh = True
                 log.warning("Dhan auth error on %s; refreshing token once", path)
-                self._tokens.refresh()
             except (DhanRateLimitError, DhanServerError, httpx.TransportError) as exc:
                 if attempt >= len(BACKOFFS):
                     raise
