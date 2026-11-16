@@ -19,7 +19,7 @@ from optagent.dhan.parse import CANDLE_COLUMNS
 from optagent.storage import ParquetStore
 
 IST = "Asia/Kolkata"
-CONTRACT_COLUMNS = ["ts", "strike", "option_type", "open", "high", "low", "close", "volume", "oi"]
+CONTRACT_COLUMNS = ["ts", "strike", "option_type", "open", "high", "low", "close", "volume", "oi", "iv"]
 MIN_SESSION_BARS = 200  # a normal session has 375; Muhurat / special sessions are far shorter
 ROLLING_CODE = "1"      # nearest expiry
 
@@ -112,6 +112,8 @@ class MarketData:
             if not live.empty:
                 nearest = live["expiry"].min()
                 out = live[live["expiry"] == nearest]
+                if "iv" not in out.columns:
+                    out = out.assign(iv=float("nan"))  # recorder candles carry no IV
                 return out[CONTRACT_COLUMNS].sort_values(["ts", "strike"]).reset_index(drop=True)
         rows = self._day_rows("rolling_1m", underlying, day)
         if rows.empty:
