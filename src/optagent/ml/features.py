@@ -27,7 +27,7 @@ INDEX_FEATURES = [
     "vix_chg_open", "vix_chg_15", "minute_of_day", "weekday",
 ]
 CONTRACT_FEATURES = [
-    "is_ce", "offset", "premium", "premium_rel_atm", "prem_ret_5", "prem_ret_15", "iv", "iv_chg_5", "iv_chg_15",
+    "is_ce", "strike_offset", "premium", "premium_rel_atm", "prem_ret_5", "prem_ret_15", "iv", "iv_chg_5", "iv_chg_15",
     "oi", "oi_chg_15", "pcr", "strike_dist", "delta", "theta_per_day", "vega_per_pct", "theta_over_premium",
     "days_to_expiry", "is_expiry_day", "affordability",
 ]
@@ -141,7 +141,7 @@ def contract_features(dd: DayData, t: datetime, strike: float, option_type: str,
     g = bs_greeks(spot, strike, iv, t_years, option_type)
     f = {
         "is_ce": 1.0 if option_type == "CE" else 0.0,
-        "offset": float(offset),
+        "strike_offset": float(offset),
         "premium": premium,
         "premium_rel_atm": premium / atm_prem if atm_prem and not math.isnan(atm_prem) else NAN,
         "prem_ret_5": _ratio(premium, back(5, 0)),

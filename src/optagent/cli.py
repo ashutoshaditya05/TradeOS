@@ -13,6 +13,7 @@ from datetime import time as clock_time
 from pathlib import Path
 
 import httpx
+import pandas as pd
 from dotenv import load_dotenv
 
 from dataclasses import replace
@@ -23,6 +24,7 @@ from optagent.backtest.report import summarize, write_report
 from optagent.backtest.strategy import OpeningRangeBreakout
 from optagent.config import Settings, load_settings
 from optagent.instruments import load_lot_sizes
+from optagent.ml.dataset import build_dataset
 from optagent.dhan.auth import Credentials, TokenProvider
 from optagent.dhan.client import PATIENT_BACKOFFS, PATIENT_MIN_INTERVAL, DhanClient
 from optagent.dhan.errors import DhanAccessError, DhanAuthError, DhanInputError
@@ -62,6 +64,10 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--retry-empty", action="store_true", help="re-download chunks that were saved empty")
     sub.add_parser("status", help="show feed health and what data is stored")
     sub.add_parser("refresh-instruments", help="download current option lot sizes from Dhan")
+    bd = sub.add_parser("build-dataset", help="build (or extend) the cached ML training rows")
+    bd.add_argument("--underlying", choices=["NIFTY"], default="NIFTY")
+    bd.add_argument("--start", type=date.fromisoformat, default=None)
+    bd.add_argument("--end", type=date.fromisoformat, default=None)
     bt = sub.add_parser("backtest", help="replay history with a strategy and the fixed risk rules")
     bt.add_argument("--strategy", choices=["orb"], default="orb")
     bt.add_argument("--underlying", choices=["NIFTY", "SENSEX", "BANKNIFTY", "ALL"], default="NIFTY")
@@ -265,6 +271,27 @@ def cmd_backtest(s: Settings, strategy_name: str, underlying: str, start: date |
     return 0
 
 
+def ml_dir(s: Settings) -> Path:
+    return s.data_dir / "ml"
+
+
+def cmd_build_dataset(s: Settings, underlying: str, start: date | None, end: date | None) -> int:
+    today = _now(s).date()
+    end = end or today
+    start = start or end - timedelta(days=365 * s.backfill_years)
+    lots = load_lot_sizes(s, httpx.Client(timeout=120), today)
+    md = MarketData(ParquetStore(s.data_dir))
+    df = build_dataset(md, underlying, start, end, s, lots[underlying], ml_dir(s) / "dataset")
+    if df.empty:
+        print(f"No rows for {underlying} {start}..{end}")
+        return 1
+    per_year = df.groupby(pd.to_datetime(df["decision_ts"]).dt.year).size()
+    print(f"{underlying}: {len(df):,} rows over {df['day'].nunique()} days")
+    for year, n in per_year.items():
+        print(f"  {year}: {n:,}")
+    return 0
+
+
 def _dataset_summary(data_dir: Path, dataset: str) -> str:
     folder = data_dir / dataset
     if dataset == "rolling_1m":
@@ -304,6 +331,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "backfill":
             return cmd_backfill(s, args.what, args.underlying, args.start, args.end,
                                 args.force, args.allow_empty, args.retry_empty, args.offsets)
+        if args.command == "build-dataset":
+            return cmd_build_dataset(s, args.underlying, args.start, args.end)
         if args.command == "refresh-instruments":
             return cmd_refresh_instruments(s)
         if args.command == "backtest":

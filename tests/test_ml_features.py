@@ -69,7 +69,7 @@ def test_features_ignore_future_bars():
 
 def test_basic_feature_values():
     f = candidate_features(_day(), T, 25000.0, "CE", 0)
-    assert f["is_ce"] == 1.0 and f["offset"] == 0.0
+    assert f["is_ce"] == 1.0 and f["strike_offset"] == 0.0
     assert f["premium"] == pytest.approx(106.0)                       # 100 + 60*0.1
     assert f["ret_5"] == pytest.approx((25061.0) / (25056.0) - 1)       # close = base + i + 1
     assert f["is_expiry_day"] == 1.0 and f["days_to_expiry"] == 0.0
