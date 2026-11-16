@@ -16,6 +16,21 @@ def size_position(equity: float, entry_price: float, lot_size: int, risk: RiskCo
     return math.floor(risk_budget / risk_per_lot)
 
 
+def risk_per_lot(fill: float, lot_size: int, risk: RiskConfig, costs: "CostConfig", exchange: str) -> float:
+    """Rupees lost per lot if the stop is hit: price drop to the slipped stop exit plus round-trip charges."""
+    from optagent.backtest.costs import apply_slippage, trade_costs
+
+    exit_price = apply_slippage(costs, fill * (1 - risk.stop_loss_pct / 100), "SELL")
+    return (fill - exit_price) * lot_size + trade_costs(costs, exchange, fill, exit_price, lot_size).total
+
+
+def size_for_risk(budget: float, fill: float, lot_size: int, risk: RiskConfig, costs: "CostConfig",
+                  exchange: str) -> int:
+    """Whole lots whose at-stop loss (incl. exit slippage and charges) fits in `budget`. 0 means skip."""
+    per_lot = risk_per_lot(fill, lot_size, risk, costs, exchange)
+    return math.floor(budget / per_lot) if per_lot > 0 and budget > 0 else 0
+
+
 # ---- exits ----------------------------------------------------------------------------------
 
 from dataclasses import dataclass  # noqa: E402
@@ -29,7 +44,7 @@ from optagent.config import CostConfig  # noqa: E402
 class Exit:
     ts: datetime
     price: float  # already includes sell slippage
-    reason: str   # STOP, TRAIL, TARGET, TIME, SQUARE_OFF, SQUARE_OFF_STALE, DAILY_LOSS
+    reason: str   # STOP, TRAIL, TARGET, TIME, SQUARE_OFF, SQUARE_OFF_STALE, DAILY_LOSS, DATA_GAP
 
 
 class PositionManager:

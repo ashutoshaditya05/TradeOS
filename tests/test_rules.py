@@ -107,3 +107,11 @@ def test_force_exit_applies_slippage_and_last_close(settings):
     assert pm.last_close == 103
     ex = pm.force_exit(_m(2), pm.last_close, "DAILY_LOSS")
     assert ex.reason == "DAILY_LOSS" and ex.price == pytest.approx(_sell(settings, 103.0))
+
+
+def test_sizing_includes_exit_slippage_and_costs(settings):
+    from optagent.backtest.rules import size_for_risk
+    # old formula says 1 lot fits Rs 2000 (122.9*25%*65 = 1997), but a stop exit also pays slippage + charges
+    assert size_position(100000, 122.9, 65, settings.risk) == 1
+    assert size_for_risk(2000.0, 122.9, 65, settings.risk, settings.costs, "NSE") == 0
+    assert size_for_risk(2000.0, 100.0, 65, settings.risk, settings.costs, "NSE") == 1

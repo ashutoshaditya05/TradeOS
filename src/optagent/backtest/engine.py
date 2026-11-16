@@ -15,7 +15,7 @@ from datetime import date, datetime
 import pandas as pd
 
 from optagent.backtest.costs import apply_slippage, trade_costs
-from optagent.backtest.rules import Exit, PositionManager, size_position
+from optagent.backtest.rules import Exit, PositionManager, risk_per_lot, size_for_risk
 from optagent.backtest.strategy import MinuteContext, Signal, Strategy
 from optagent.config import Settings, exchange_of
 
@@ -39,6 +39,8 @@ class _Pending:
     option_type: str
     signal_ts: datetime
     reason: str
+    lots: int
+    risk: float  # rupees lost if the stop is hit (incl. exit slippage and charges)
 
 
 @dataclass
@@ -50,6 +52,11 @@ class _Open:
     signal_ts: datetime
     reason: str
     pm: PositionManager
+    risk: float
+
+    def risk_at_stop(self) -> float:
+        """Loss still possible if the stop is hit: zero once the trail has locked in breakeven."""
+        return self.risk if self.pm.stop < self.pm.entry else 0.0
 
 
 class _DayBook:
@@ -65,6 +72,13 @@ class _DayBook:
 
     def bar(self, strike: float, option_type: str, ts: datetime):
         return self._bars.get((strike, option_type, ts))
+
+    def strike_outside_chain(self, strike: float, ts: datetime) -> bool:
+        """True when other strikes trade at ts but none as far out as `strike` (it left the data window)."""
+        chain = self._chain.get(ts)
+        if chain is None or chain.empty:
+            return False
+        return strike < chain["strike"].min() or strike > chain["strike"].max()
 
     def context(self, underlying: str, ts: datetime) -> MinuteContext | None:
         i = self._pos.get(ts)
@@ -140,12 +154,8 @@ def run_backtest(data, strategy: Strategy, settings: Settings, lot_sizes: dict[s
                     skipped["after_cutoff"] += 1
                     continue
                 fill = apply_slippage(costs, bar[0], "BUY")
-                lots = size_position(start_equity, fill, lot_sizes[u], risk)
-                if lots < 1:
-                    skipped["size_below_one_lot"] += 1
-                    continue
-                open_pos[u] = _Open(p.strike, p.option_type, lots, lots * lot_sizes[u], p.signal_ts, p.reason,
-                                    PositionManager(ts, fill, risk, costs))
+                open_pos[u] = _Open(p.strike, p.option_type, p.lots, p.lots * lot_sizes[u], p.signal_ts, p.reason,
+                                    PositionManager(ts, fill, risk, costs), p.risk)
                 trades_today += 1
 
             # 2. manage open positions on this bar
@@ -156,6 +166,9 @@ def run_backtest(data, strategy: Strategy, settings: Settings, lot_sizes: dict[s
                     ex = pos.pm.on_bar(ts, *bar)
                 elif ts.time() >= risk.square_off_at:
                     ex = pos.pm.force_exit(ts, pos.pm.last_close, "SQUARE_OFF_STALE")
+                elif books[u].strike_outside_chain(pos.strike, ts):
+                    # The strike left the downloaded window: holding at a frozen mark could hide a loss.
+                    ex = pos.pm.force_exit(ts, pos.pm.last_close, "DATA_GAP")
                 else:
                     ex = None  # no trade in this contract this minute: hold, marked at last close
                 if ex is not None:
@@ -198,7 +211,23 @@ def run_backtest(data, strategy: Strategy, settings: Settings, lot_sizes: dict[s
                     if strike is None:
                         skipped["no_contract"] += 1
                     else:
-                        pending[u] = _Pending(strike, sig.option_type, ts, sig.reason)
+                        # Size now, from what is known at this minute's close: a real order's quantity is fixed
+                        # when it is sent. At-stop risk must fit both the per-trade budget and what is left of
+                        # the daily limit after other positions' at-stop risk.
+                        quote = ctx.chain[(ctx.chain["strike"] == strike)
+                                          & (ctx.chain["option_type"] == sig.option_type)]["close"].iloc[0]
+                        est_fill = apply_slippage(costs, float(quote), "BUY")
+                        exchange = exchange_of(settings.indices[u])
+                        committed = (sum(p.risk_at_stop() for p in open_pos.values())
+                                     + sum(p.risk for p in pending.values()))
+                        daily_left = start_equity * risk.max_daily_loss_pct / 100 + realized - committed
+                        budget = min(start_equity * risk.max_risk_per_trade_pct / 100, daily_left)
+                        lots = size_for_risk(budget, est_fill, lot_sizes[u], risk, costs, exchange)
+                        if lots < 1:
+                            skipped["size_below_one_lot"] += 1
+                        else:
+                            per_lot = risk_per_lot(est_fill, lot_sizes[u], risk, costs, exchange)
+                            pending[u] = _Pending(strike, sig.option_type, ts, sig.reason, lots, lots * per_lot)
 
         # end of data for the day: nothing may be carried overnight
         if timeline:

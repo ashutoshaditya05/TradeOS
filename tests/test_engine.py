@@ -105,16 +105,41 @@ def test_one_position_per_index_and_max_trades(settings):
     assert r.skipped["position_open"] == 1 and r.skipped["max_trades"] == 1
 
 
-def test_daily_loss_closes_all_and_halts(settings):
+def test_gap_through_stops_halts_the_day(settings):
     md = FakeMarketData()
-    falling = lambda k, t, i: 100.0 - max(0, i - 26)  # entries fill at 09:41 (i=26), then -1/minute
-    md.add_day("NIFTY", D1, 120, falling)
-    md.add_day("SENSEX", D1, 120, falling)
+    gap = lambda k, t, i: 100.0 if i < 30 else 40.0  # both indices gap far below their stops at 09:45
+    md.add_day("NIFTY", D1, 120, gap)
+    md.add_day("SENSEX", D1, 120, gap)
     r = _run(settings, md, {("NIFTY", "09:40"): CE, ("SENSEX", "09:40"): CE, ("NIFTY", "11:00"): CE},
-             underlyings=("NIFTY", "SENSEX"), max_daily_loss_pct=1)
-    assert len(r.trades) == 2 and set(r.trades.exit_reason) == {"DAILY_LOSS"}
-    assert r.trades.exit_ts.nunique() == 1
-    assert r.skipped["daily_halt"] == 1 and bool(r.daily.halted.iloc[0])
+             underlyings=("NIFTY", "SENSEX"))
+    assert len(r.trades) == 2 and set(r.trades.exit_reason) == {"STOP"}
+    assert bool(r.daily.halted.iloc[0]) and r.skipped["daily_halt"] == 1
+
+
+def test_daily_limit_caps_new_trade_risk(settings):
+    md = FakeMarketData()
+    md.add_day("NIFTY", D1, 120, flat())
+    md.add_day("SENSEX", D1, 120, flat())
+    sigs = {("NIFTY", "09:40"): CE, ("SENSEX", "09:40"): CE}
+    both = _run(settings, md, sigs, underlyings=("NIFTY", "SENSEX"))
+    assert len(both.trades) == 2                      # 4% limit leaves room for two Rs ~1.7k at-stop risks
+    tight = _run(settings, md, sigs, underlyings=("NIFTY", "SENSEX"), max_daily_loss_pct=2)
+    assert len(tight.trades) == 1 and tight.skipped["size_below_one_lot"] == 1
+
+
+def test_size_is_fixed_at_signal_time(settings):
+    md = FakeMarketData()
+    md.add_day("NIFTY", D1, 120, lambda k, t, i: 100.0 if i <= 25 else 140.0)  # gaps up after the signal
+    t = _run(settings, md, {("NIFTY", "09:40"): CE}, capital=300000).trades.iloc[0]
+    assert t.lots == 3 and t.qty == 195               # sized from the signal-minute close (100), not the 140 open
+
+
+def test_held_strike_leaving_the_chain_is_a_data_gap(settings):
+    md = FakeMarketData()
+    gone = {(k, typ, i) for i in range(40, 120) for k in (24950.0, 25000.0) for typ in ("CE", "PE")}
+    md.add_day("NIFTY", D1, 120, flat(), missing=gone)
+    t = _run(settings, md, {("NIFTY", "09:40"): CE}).trades.iloc[0]
+    assert t.exit_reason == "DATA_GAP" and t.exit_ts == _t(D1, "09:55")
 
 
 def test_missing_bars_hold_then_stale_square_off(settings):
