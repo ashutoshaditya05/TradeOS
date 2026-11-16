@@ -157,7 +157,11 @@ All values live in a config file. The defaults are Claude's calls and can be cha
 
 ### User decisions, 2026-11-16 (after reviewing an outside "NIFTY ML trading system" brief)
 
-**Focus on SENSEX first.** With ₹1,00,000, SENSEX (lot 20) is the most tradable index. The backtester's default underlying and the first ML model are SENSEX. The recorder and history download still cover all three indices.
+**Focus on NIFTY first** (changed from SENSEX the same day, at the user's request). NIFTY has the longest history (Dhan: Nov 2021 onward), is the most liquid, and its history download was already under way.
+- The backtester's default underlying and the first ML model are NIFTY.
+- The history download for BANKNIFTY and SENSEX is **paused** until the user asks for it.
+- The live recorder keeps recording all three indices: it costs nothing extra, and recorded days can't be fetched later.
+- **Caveat:** with ₹1 lakh and 2% risk, one NIFTY lot (65) is allowed only when the premium is under about ₹123. The first backtest will show how often ATM is too expensive. If it is too often, the next strike out of the money (allowed by `strike_offsets_allowed`) is the first remedy.
 
 **Risk settings stay as in Section 7.** That means 2% per trade, 4% per day and 5 trades a day. The brief's 0.25% per trade and 1% per day were rejected: with ₹1 lakh, 0.25% is ₹250, which allows only a ~₹3.85 stop on one NIFTY lot.
 

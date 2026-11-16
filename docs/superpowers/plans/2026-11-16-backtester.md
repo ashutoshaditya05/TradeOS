@@ -16,7 +16,7 @@
 
 **Start condition:** build this plan only after the 5-year history download has finished and been checked. The user asked for this explicitly.
 
-**SENSEX first:** the CLI's default underlying is `SENSEX`. Every component still works for any configured index.
+**NIFTY first:** the CLI's default underlying is `NIFTY` (the user's decision, 2026-11-16). Every component still works for any configured index. Only NIFTY expired-options history is being downloaded for now.
 
 ## Global Constraints
 
@@ -390,7 +390,7 @@ def test_orb_uses_only_completed_5min_bars():
   - `write_report(result: BacktestResult, summary: dict, out_dir: Path) -> Path` writes `trades.csv`, `daily.csv` and `summary.md`. In `summary.md`, the first table is **Avg win vs Avg loss**, then net P&L after costs, then the rest, and the run parameters go at the bottom.
   - **CLI:**
     - `optagent refresh-instruments` prints the lot sizes.
-    - `optagent backtest [--strategy orb] [--underlying SENSEX|NIFTY|BANKNIFTY|ALL] [--start] [--end] [--capital] [--cost-mode current|historical]` (default underlying **SENSEX**):
+    - `optagent backtest [--strategy orb] [--underlying NIFTY|SENSEX|BANKNIFTY|ALL] [--start] [--end] [--capital] [--cost-mode current|historical]` (default underlying **NIFTY**):
       - writes to `reports/backtest-<strategy>-<YYYYmmdd-HHMMSS>/` and prints the summary;
       - when there are no trading days with option data, prints `No option data for this range yet` and exits 1;
       - `--capital` overrides `risk.capital`.
