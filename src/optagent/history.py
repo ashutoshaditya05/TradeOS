@@ -21,7 +21,7 @@ log = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
 SESSION_OPEN, SESSION_CLOSE = time(9, 15), time(15, 30)
 INDEX_CHUNK_DAYS = 90
-ROLLING_CHUNK_DAYS = 30
+ROLLING_CHUNK_DAYS = 2  # Dhan rejects longer rolling-option ranges (verified live 2026-11-16)
 PROGRESS_EVERY = 50
 
 
@@ -74,10 +74,10 @@ def backfill_index(name: str, security_id: int, start: date, end: date, client, 
 # Dhan's expired-options endpoint numbers expiries 1 = near, 2 = next, 3 = far (not the
 # annexure's 0/1/2; confirmed by Dhan staff on the madefortrade forum, Nov 2026). 0 is rejected.
 NEAR_EXPIRY_CODE = 1
-# Rolling chunks sit on a fixed 30-day grid so a backfill resumed on another day, or extended later,
+# Rolling chunks sit on a fixed 2-day grid so a backfill resumed on another day, or extended later,
 # asks for exactly the same chunks (file names) instead of overlapping ones.
 ROLLING_ANCHOR = date(2020, 1, 6)
-MAX_CONSECUTIVE_EMPTY = 20
+MAX_CONSECUTIVE_EMPTY_CHUNKS = 3  # one empty chunk is a holiday; three in a row is a wrong parameter
 
 
 class TooManyEmptyResults(RuntimeError):
@@ -90,16 +90,21 @@ def rolling_grid_start(d: date) -> date:
 
 
 def _rolling_chunks(start: date, end: date) -> list[tuple[date, date, bool]]:
-    """Grid-aligned [s, e) chunks; the first grid point on/after start; True when the chunk is cut short."""
+    """Grid-aligned chunks in [start, end) as (first_day, last_day_inclusive, cut_short).
+
+    Starts at the first grid point on/after start; chunks with no weekday (Sat+Sun) are skipped.
+    """
     s = rolling_grid_start(start)
     if s < start:
         s += timedelta(days=ROLLING_CHUNK_DAYS)
     out = []
     while s < end:
-        natural = s + timedelta(days=ROLLING_CHUNK_DAYS)
-        e = min(natural, end)
-        out.append((s, e, e < natural))
-        s = natural
+        natural_last = s + timedelta(days=ROLLING_CHUNK_DAYS - 1)
+        last = min(natural_last, end - timedelta(days=1))
+        days = [s + timedelta(days=i) for i in range((last - s).days + 1)]
+        if any(d.weekday() < 5 for d in days):
+            out.append((s, last, last < natural_last))
+        s += timedelta(days=ROLLING_CHUNK_DAYS)
     return out
 
 
@@ -107,45 +112,57 @@ def backfill_rolling(spec: IndexSpec, start: date, end: date, offsets: int, clie
                      expiry_code: int = NEAR_EXPIRY_CODE, allow_empty: bool = False,
                      retry_empty: bool = False) -> int:
     part = {"idx": spec.name, "flag": spec.expiry_flag, "code": str(expiry_code)}
-    jobs = [(cs, ce, partial, off, opt) for cs, ce, partial in _rolling_chunks(start, end)
-            for off in range(-offsets, offsets + 1) for opt in ("CE", "PE")]
-    rows = calls = 0
-    empty_streak: list[str] = []
-    for done, (cs, ce, partial, off, opt) in enumerate(jobs, 1):
-        base = f"{cs:%Y%m%d}_{opt}_{off:+d}"
-        file_name = f"{base}_to{ce:%Y%m%d}" if partial else base
-        if store.exists("rolling_1m", part, base):
-            if not (retry_empty and store.row_count("rolling_1m", part, base) == 0):
-                continue
-        elif partial and store.exists("rolling_1m", part, file_name):
-            if not (retry_empty and store.row_count("rolling_1m", part, file_name) == 0):
-                continue
-        try:
-            raw = client.rolling_option(spec.security_id, spec.fno_seg, spec.expiry_flag, expiry_code,
-                                        strike_label(off), opt, cs, ce)
-            df = parse_rolling(raw, spec.name, off, opt)
-        except DhanDataError as exc:
-            log.info("%s %s %s %s..%s: no data (%s)", spec.name, strike_label(off), opt, cs, ce, exc)
-            df = pd.DataFrame(columns=ROLLING_COLUMNS)
-        calls += 1
-        if not df.empty:
-            check_session_times(df)
-        # A newer answer for this chunk replaces any earlier partial one (no overlapping rows).
-        store.delete_matching("rolling_1m", part, f"{base}_to*")
-        store.write(df, "rolling_1m", part, file_name, overwrite=True)
-        rows += len(df)
-        if df.empty:
-            empty_streak.append(file_name)
-            if not allow_empty and len(empty_streak) >= MAX_CONSECUTIVE_EMPTY:
-                for name in empty_streak:
+    chunks = _rolling_chunks(start, end)
+    jobs_per_chunk = (2 * offsets + 1) * 2
+    total = len(chunks) * jobs_per_chunk
+    rows = calls = done = 0
+    empty_chunks: list[list[str]] = []
+    for cs, last, partial in chunks:
+        chunk_rows = chunk_calls = 0
+        chunk_files: list[str] = []
+        for off in range(-offsets, offsets + 1):
+            for opt in ("CE", "PE"):
+                done += 1
+                base = f"{cs:%Y%m%d}_{opt}_{off:+d}"
+                file_name = f"{base}_to{last:%Y%m%d}" if partial else base
+                if store.exists("rolling_1m", part, base):
+                    if not (retry_empty and store.row_count("rolling_1m", part, base) == 0):
+                        continue
+                elif partial and store.exists("rolling_1m", part, file_name):
+                    if not (retry_empty and store.row_count("rolling_1m", part, file_name) == 0):
+                        continue
+                try:
+                    raw = client.rolling_option(spec.security_id, spec.fno_seg, spec.expiry_flag, expiry_code,
+                                                strike_label(off), opt, cs, last)
+                    df = parse_rolling(raw, spec.name, off, opt)
+                except DhanDataError as exc:
+                    log.info("%s %s %s %s..%s: no data (%s)", spec.name, strike_label(off), opt, cs, last, exc)
+                    df = pd.DataFrame(columns=ROLLING_COLUMNS)
+                calls += 1
+                chunk_calls += 1
+                if not df.empty:
+                    check_session_times(df)
+                # A newer answer for this chunk replaces any earlier partial one (no overlapping rows).
+                store.delete_matching("rolling_1m", part, f"{base}_to*")
+                store.write(df, "rolling_1m", part, file_name, overwrite=True)
+                chunk_files.append(file_name)
+                rows += len(df)
+                chunk_rows += len(df)
+                if calls % PROGRESS_EVERY == 0:
+                    log.info("%s rolling backfill: %d/%d done, %d rows so far", spec.name, done, total, rows)
+        if chunk_calls == 0:
+            continue
+        if chunk_rows:
+            empty_chunks.clear()
+            continue
+        empty_chunks.append(chunk_files)
+        if not allow_empty and len(empty_chunks) >= MAX_CONSECUTIVE_EMPTY_CHUNKS:
+            for files in empty_chunks:
+                for name in files:
                     store.delete_matching("rolling_1m", part, name)
-                raise TooManyEmptyResults(
-                    f"{spec.name}: {len(empty_streak)} empty answers in a row (last {cs}..{ce}). This usually "
-                    f"means a wrong parameter, not missing data. Nothing was marked done for them. If the data "
-                    f"really does not exist for this period (e.g. SENSEX before 2023), re-run with --allow-empty.")
-        else:
-            empty_streak.clear()
-        if calls % PROGRESS_EVERY == 0:
-            log.info("%s rolling backfill: %d/%d done, %d rows so far", spec.name, done, len(jobs), rows)
+            raise TooManyEmptyResults(
+                f"{spec.name}: {len(empty_chunks)} empty chunks in a row (last {cs}..{last}). This usually means "
+                f"a wrong parameter, not missing data. Nothing was marked done for them. If the data really does "
+                f"not exist for this period (e.g. SENSEX before 2023), re-run with --allow-empty.")
     log.info("%s rolling backfill finished: %d calls, %d rows", spec.name, calls, rows)
     return rows

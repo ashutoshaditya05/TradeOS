@@ -131,8 +131,10 @@ class DhanClient:
 
     def rolling_option(self, underlying_id: int, exchange_segment: str, expiry_flag: str, expiry_code: int,
                        strike: str, option_type: str, start: date, end: date, interval: int = 1) -> dict:
-        if (end - start).days > 30:
-            raise ValueError("rolling_option: at most 30 days per call")
+        # Docs say 30 days with toDate excluded; live check (2026-11-16): toDate is INCLUSIVE and any range
+        # longer than 2 days is rejected with DH-905 "Missing required fields, bad values".
+        if (end - start).days > 1 or end < start:
+            raise ValueError("rolling_option: at most 2 days per call (fromDate..toDate inclusive)")
         if option_type not in ("CE", "PE"):
             raise ValueError(f"option_type must be CE or PE, got {option_type!r}")
         return self._post("/charts/rollingoption", {

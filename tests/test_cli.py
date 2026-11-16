@@ -107,3 +107,9 @@ def test_record_warns_when_holidays_missing_for_year(tmp_path, monkeypatch):
     _fixed_now(monkeypatch, 2027, 1, 2, 9, 0)
     assert main(["--settings", _tmp_settings(tmp_path), "record"]) == 0  # Saturday: nothing to record
     assert any("2027" in msg for _, msg in notes)
+
+
+def test_parser_backfill_offsets():
+    a = build_parser().parse_args(["backfill", "rolling", "--offsets", "3"])
+    assert a.offsets == 3
+    assert build_parser().parse_args(["backfill", "rolling"]).offsets is None

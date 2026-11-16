@@ -50,6 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--start", type=date.fromisoformat, default=None)
     b.add_argument("--end", type=date.fromisoformat, default=None)
     b.add_argument("--force", action="store_true", help="allow running during market hours")
+    b.add_argument("--offsets", type=int, default=None, help="strikes each side of ATM (rolling; default from settings)")
     b.add_argument("--allow-empty", action="store_true", help="accept long runs of empty answers (old SENSEX data)")
     b.add_argument("--retry-empty", action="store_true", help="re-download chunks that were saved empty")
     sub.add_parser("status", help="show feed health and what data is stored")
@@ -155,7 +156,8 @@ def cmd_eod(s: Settings, day: date) -> int:
 
 
 def cmd_backfill(s: Settings, what: str, underlying: str, start: date | None, end: date | None,
-                 force: bool = False, allow_empty: bool = False, retry_empty: bool = False) -> int:
+                 force: bool = False, allow_empty: bool = False, retry_empty: bool = False,
+                 offsets: int | None = None) -> int:
     if what == "rolling" and underlying == "VIX":
         print("VIX has no options; use: optagent backfill index --underlying VIX", file=sys.stderr)
         return 2
@@ -182,7 +184,8 @@ def cmd_backfill(s: Settings, what: str, underlying: str, start: date | None, en
             print(f"{VIX_NAME}: {n} index rows")
     else:
         for name in names:
-            n = backfill_rolling(s.indices[name], start, end, s.rolling_offsets, client, store,
+            n = backfill_rolling(s.indices[name], start, end, s.rolling_offsets if offsets is None else offsets,
+                                 client, store,
                                  allow_empty=allow_empty, retry_empty=retry_empty)
             print(f"{name}: {n} rolling rows")
     return 0
@@ -226,7 +229,7 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_eod(s, args.date)
         if args.command == "backfill":
             return cmd_backfill(s, args.what, args.underlying, args.start, args.end,
-                                args.force, args.allow_empty, args.retry_empty)
+                                args.force, args.allow_empty, args.retry_empty, args.offsets)
         return cmd_status(s)
     except DhanAccessError as exc:
         print(f"Data API not subscribed on this Dhan account (or segment not active): {exc}", file=sys.stderr)

@@ -152,20 +152,21 @@ def test_auth_error_twice_raises():
 
 def test_rolling_option_body():
     c, _, _, cap = _client([httpx.Response(200, json={"data": {"ce": None, "pe": None}})])
-    c.rolling_option(13, "NSE_FNO", "WEEK", 0, "ATM+1", "CE", date(2026, 10, 1), date(2026, 10, 31))
+    c.rolling_option(13, "NSE_FNO", "WEEK", 0, "ATM+1", "CE", date(2026, 10, 1), date(2026, 10, 2))
     b = json.loads(cap[0].content)
     assert cap[0].url == "https://api.dhan.co/v2/charts/rollingoption"
     assert b["instrument"] == "OPTIDX" and b["expiryFlag"] == "WEEK" and b["expiryCode"] == 0
     assert b["strike"] == "ATM+1" and b["drvOptionType"] == "CALL"
     assert b["securityId"] == 13 and b["exchangeSegment"] == "NSE_FNO"
     assert set(b["requiredData"]) == {"open", "high", "low", "close", "iv", "volume", "strike", "oi", "spot"}
-    assert b["fromDate"] == "2026-10-01" and b["toDate"] == "2026-10-31"
+    assert b["fromDate"] == "2026-10-01" and b["toDate"] == "2026-10-02"
 
 
-def test_rolling_option_rejects_over_30_days():
+def test_rolling_option_rejects_more_than_2_days():
+    # Live check 2026-11-16: Dhan answers DH-905 for any range longer than 2 days (toDate is inclusive).
     c, _, _, cap = _client([OK_CHAIN])
     with pytest.raises(ValueError):
-        c.rolling_option(13, "NSE_FNO", "WEEK", 0, "ATM", "PE", date(2026, 10, 1), date(2026, 11, 1))
+        c.rolling_option(13, "NSE_FNO", "WEEK", 1, "ATM", "PE", date(2026, 10, 1), date(2026, 10, 3))
     assert cap == []
 
 
