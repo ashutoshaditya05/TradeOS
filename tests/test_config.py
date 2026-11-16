@@ -55,7 +55,7 @@ def test_missing_holidays_file_raises(tmp_path):
 
 def test_risk_defaults(settings):
     r = settings.risk
-    assert r.capital == 100000 and r.stop_loss_pct == 25 and r.max_risk_per_trade_pct == 2
+    assert r.capital == 200000 and r.stop_loss_pct == 25 and r.max_risk_per_trade_pct == 2
     assert r.max_daily_loss_pct == 4 and r.max_trades_per_day == 5 and r.holding_minutes == 30
     assert r.no_new_entries_after == time(14, 45) and r.square_off_at == time(15, 15)
     assert r.strike_offsets_allowed == (-1, 0, 1)

@@ -38,7 +38,7 @@ security_id = 21
 
 # ---- Trading rules (spec Section 7; user's decisions 2026-11-16) ----
 [risk]
-capital = 100000                 # paper capital, rupees
+capital = 200000                 # paper capital, rupees (user chose 2 lakh on 2026-11-16)
 stop_loss_pct = 25               # % of premium, fixed at entry, never moved down
 max_risk_per_trade_pct = 2       # % of equity at the start of the day
 max_daily_loss_pct = 4           # stop trading for the day at this loss
