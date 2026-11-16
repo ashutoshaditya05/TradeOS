@@ -1,0 +1,33 @@
+data_dir = "data"
+timezone = "Asia/Kolkata"
+market_open = "09:15"
+market_close = "15:30"
+snapshot_offset_seconds = 5
+snapshot_strikes_each_side = 20
+snapshot_expiries = 2
+eod_strikes_each_side = 10
+rolling_offsets = 10
+backfill_years = 5
+stale_after_failures = 3
+frozen_after_minutes = 5
+
+[indices.NIFTY]
+security_id = 13
+underlying_seg = "IDX_I"
+fno_seg = "NSE_FNO"
+expiry_flag = "WEEK"
+
+[indices.BANKNIFTY]
+security_id = 25
+underlying_seg = "IDX_I"
+fno_seg = "NSE_FNO"
+expiry_flag = "MONTH"
+
+[indices.SENSEX]
+security_id = 51
+underlying_seg = "IDX_I"
+fno_seg = "BSE_FNO"
+expiry_flag = "WEEK"
+
+[vix]
+security_id = 21
