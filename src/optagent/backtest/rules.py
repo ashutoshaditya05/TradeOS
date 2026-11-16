@@ -20,7 +20,8 @@ def risk_per_lot(fill: float, lot_size: int, risk: RiskConfig, costs: "CostConfi
     """Rupees lost per lot if the stop is hit: price drop to the slipped stop exit plus round-trip charges."""
     from optagent.backtest.costs import apply_slippage, trade_costs
 
-    exit_price = apply_slippage(costs, fill * (1 - risk.stop_loss_pct / 100), "SELL")
+    stop = fill - risk.stop_points if risk.exit_mode == "points" else fill * (1 - risk.stop_loss_pct / 100)
+    exit_price = apply_slippage(costs, max(stop, 0.05), "SELL")
     return (fill - exit_price) * lot_size + trade_costs(costs, exchange, fill, exit_price, lot_size).total
 
 
@@ -55,7 +56,11 @@ class PositionManager:
         self.entry = entry_price
         self._risk = risk
         self._costs = costs
-        self._d = entry_price * risk.stop_loss_pct / 100  # initial risk per unit, in rupees
+        self._points = risk.exit_mode == "points"
+        if self._points:
+            self._d = risk.stop_points
+        else:
+            self._d = entry_price * risk.stop_loss_pct / 100  # initial risk per unit, in rupees
         self.stop = entry_price - self._d
         self.peak = entry_price
         self.last_close = entry_price
@@ -73,7 +78,10 @@ class PositionManager:
             return self._exit(ts, self.stop, stop_reason)
         # Only now may this bar's high move the stop; the new stop applies from the next bar.
         self.peak = max(self.peak, h)
-        if self.peak >= self.entry + self._d:
+        if self._points:
+            if self.peak >= self.entry + self._risk.lock_trigger_points:
+                self.stop = max(self.stop, self.entry + self._risk.lock_points, self.peak - self._risk.trail_points)
+        elif self.peak >= self.entry + self._d:
             self.stop = max(self.stop, self.entry, self.peak - self._d)
         if self._risk.take_profit_pct > 0:
             target = self.entry * (1 + self._risk.take_profit_pct / 100)

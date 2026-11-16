@@ -50,6 +50,14 @@ strike_offsets_allowed = [-1, 0, 1]
 max_consecutive_losses = 2       # no new entries for the day after 2 losses in a row
 min_reward_risk = 1.5            # only for signals that state an expected return
 take_profit_pct = 0              # 0 = off; the trailing stop lets winners run
+# Scalp rules (user, 2026-11-16): option-price points, 4 lots always, 1-strike ITM
+exit_mode = "points"             # "points" (scalp) or "percent" (stop_loss_pct / trailing by initial risk)
+stop_points = 15                 # stop 15 option points below entry
+lock_trigger_points = 30         # when the option is +30 ...
+lock_points = 20                 # ... the stop moves to entry +20
+trail_points = 10                # ... then trails 10 points below the highest price
+sizing_mode = "fixed_lots"       # "fixed_lots" or "risk" (max_risk_per_trade_pct of equity)
+fixed_lots = 4
 
 # ---- Costs (all % values are percent: 0.15 means 0.15%) ----
 [costs]

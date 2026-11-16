@@ -10,6 +10,8 @@ from zoneinfo import ZoneInfo
 
 VALID_EXPIRY_FLAGS = ("WEEK", "MONTH")
 VALID_COST_MODES = ("current", "historical")
+VALID_EXIT_MODES = ("percent", "points")
+VALID_SIZING_MODES = ("risk", "fixed_lots")
 
 
 @dataclass(frozen=True)
@@ -35,6 +37,13 @@ class RiskConfig:
     max_consecutive_losses: int
     min_reward_risk: float
     take_profit_pct: float
+    exit_mode: str = "percent"
+    stop_points: float = 15.0
+    lock_trigger_points: float = 30.0
+    lock_points: float = 20.0
+    trail_points: float = 10.0
+    sizing_mode: str = "risk"
+    fixed_lots: int = 4
 
 
 @dataclass(frozen=True)
@@ -98,6 +107,13 @@ def _parse_index(name: str, raw: dict) -> IndexSpec:
     )
 
 
+def _choice(raw: dict, key: str, allowed: tuple[str, ...], default: str) -> str:
+    value = raw.get(key, default)
+    if value not in allowed:
+        raise ValueError(f"risk.{key} must be one of {allowed}, got {value!r}")
+    return value
+
+
 def _parse_risk(raw: dict) -> RiskConfig:
     return RiskConfig(
         capital=float(raw["capital"]),
@@ -112,6 +128,13 @@ def _parse_risk(raw: dict) -> RiskConfig:
         max_consecutive_losses=int(raw["max_consecutive_losses"]),
         min_reward_risk=float(raw["min_reward_risk"]),
         take_profit_pct=float(raw["take_profit_pct"]),
+        exit_mode=_choice(raw, "exit_mode", VALID_EXIT_MODES, "percent"),
+        stop_points=float(raw.get("stop_points", 15)),
+        lock_trigger_points=float(raw.get("lock_trigger_points", 30)),
+        lock_points=float(raw.get("lock_points", 20)),
+        trail_points=float(raw.get("trail_points", 10)),
+        sizing_mode=_choice(raw, "sizing_mode", VALID_SIZING_MODES, "risk"),
+        fixed_lots=int(raw.get("fixed_lots", 4)),
     )
 
 

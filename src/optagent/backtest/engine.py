@@ -23,7 +23,7 @@ TRADE_COLUMNS = ["underlying", "signal_ts", "entry_ts", "exit_ts", "strike", "op
                  "entry_price", "exit_price", "gross_pnl", "costs", "net_pnl", "exit_reason", "signal_reason"]
 DAILY_COLUMNS = ["day", "start_equity", "net_pnl", "trades", "halted"]
 SKIP_REASONS = ("size_below_one_lot", "no_contract", "max_trades", "after_cutoff", "position_open",
-                "missing_next_bar", "daily_halt", "loss_streak", "reward_risk")
+                "missing_next_bar", "daily_halt", "loss_streak", "reward_risk", "daily_room")
 
 
 @dataclass
@@ -221,12 +221,18 @@ def run_backtest(data, strategy: Strategy, settings: Settings, lot_sizes: dict[s
                         committed = (sum(p.risk_at_stop() for p in open_pos.values())
                                      + sum(p.risk for p in pending.values()))
                         daily_left = start_equity * risk.max_daily_loss_pct / 100 + realized - committed
-                        budget = min(start_equity * risk.max_risk_per_trade_pct / 100, daily_left)
-                        lots = size_for_risk(budget, est_fill, lot_sizes[u], risk, costs, exchange)
-                        if lots < 1:
-                            skipped["size_below_one_lot"] += 1
+                        per_lot = risk_per_lot(est_fill, lot_sizes[u], risk, costs, exchange)
+                        if risk.sizing_mode == "fixed_lots":
+                            lots = risk.fixed_lots
+                            if lots * per_lot > daily_left:
+                                skipped["daily_room"] += 1  # a stop-loss would breach the daily limit
+                                lots = 0
                         else:
-                            per_lot = risk_per_lot(est_fill, lot_sizes[u], risk, costs, exchange)
+                            budget = min(start_equity * risk.max_risk_per_trade_pct / 100, daily_left)
+                            lots = size_for_risk(budget, est_fill, lot_sizes[u], risk, costs, exchange)
+                            if lots < 1:
+                                skipped["size_below_one_lot"] += 1
+                        if lots >= 1:
                             pending[u] = _Pending(strike, sig.option_type, ts, sig.reason, lots, lots * per_lot)
 
         # end of data for the day: nothing may be carried overnight

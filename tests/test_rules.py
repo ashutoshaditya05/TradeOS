@@ -115,3 +115,38 @@ def test_sizing_includes_exit_slippage_and_costs(settings):
     assert size_position(100000, 122.9, 65, settings.risk) == 1
     assert size_for_risk(2000.0, 122.9, 65, settings.risk, settings.costs, "NSE") == 0
     assert size_for_risk(2000.0, 100.0, 65, settings.risk, settings.costs, "NSE") == 1
+
+
+
+# ---- points mode (scalp) -------------------------------------------------------------------------
+
+def _ppm(scalp_settings, entry=100.0):
+    return PositionManager(T0, entry, scalp_settings.risk, scalp_settings.costs)
+
+
+def test_points_stop_15(scalp_settings):
+    ex = _ppm(scalp_settings).on_bar(_m(1), 99, 100, 84, 86)
+    assert ex.reason == "STOP" and ex.price == pytest.approx(_sell(scalp_settings, 85.0))
+
+
+def test_points_gap_fills_at_open(scalp_settings):
+    ex = _ppm(scalp_settings).on_bar(_m(1), 80, 82, 78, 79)
+    assert ex.reason == "STOP" and ex.price == pytest.approx(_sell(scalp_settings, 80.0))
+
+
+def test_points_no_lock_before_30(scalp_settings):
+    pm = _ppm(scalp_settings)
+    assert pm.on_bar(_m(1), 100, 129, 100, 125) is None
+    assert pm.stop == pytest.approx(85.0)
+
+
+def test_points_lock_then_trail(scalp_settings):
+    pm = _ppm(scalp_settings)
+    assert pm.on_bar(_m(1), 100, 130, 100, 128) is None
+    assert pm.stop == pytest.approx(120.0)          # +30 reached: lock +20
+    assert pm.on_bar(_m(2), 128, 145, 127, 140) is None
+    assert pm.stop == pytest.approx(135.0)          # trails 10 below the 145 peak
+    assert pm.on_bar(_m(3), 140, 138, 136, 137) is None
+    assert pm.stop == pytest.approx(135.0)          # never moves down
+    ex = pm.on_bar(_m(4), 137, 137, 134, 135)
+    assert ex.reason == "TRAIL" and ex.price == pytest.approx(_sell(scalp_settings, 135.0))

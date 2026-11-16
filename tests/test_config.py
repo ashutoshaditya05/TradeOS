@@ -53,8 +53,8 @@ def test_missing_holidays_file_raises(tmp_path):
         load_settings(path)
 
 
-def test_risk_defaults(settings):
-    r = settings.risk
+def test_risk_defaults(scalp_settings):
+    r = scalp_settings.risk
     assert r.capital == 200000 and r.stop_loss_pct == 25 and r.max_risk_per_trade_pct == 2
     assert r.max_daily_loss_pct == 4 and r.max_trades_per_day == 5 and r.holding_minutes == 30
     assert r.no_new_entries_after == time(14, 45) and r.square_off_at == time(15, 15)
@@ -81,3 +81,15 @@ def test_bad_cost_mode_rejected(tmp_path):
 def test_exchange_of(settings):
     from optagent.config import exchange_of
     assert exchange_of(settings.indices["SENSEX"]) == "BSE" and exchange_of(settings.indices["NIFTY"]) == "NSE"
+
+
+def test_risk_defaults_scalp(scalp_settings):
+    r = scalp_settings.risk
+    assert (r.exit_mode, r.stop_points, r.lock_trigger_points, r.lock_points, r.trail_points) == ("points", 15, 30, 20, 10)
+    assert (r.sizing_mode, r.fixed_lots) == ("fixed_lots", 4)
+
+
+def test_bad_exit_mode_rejected(tmp_path):
+    path = _copy_settings(tmp_path, ('exit_mode = "points"', 'exit_mode = "pips"'))
+    with pytest.raises(ValueError, match="exit_mode"):
+        load_settings(path)

@@ -68,7 +68,8 @@ def flat(price=100.0):
 
 
 def _run(settings, md, signals, start=D1, end=D2, underlyings=("NIFTY",), **risk):
-    risk = {"capital": 100000.0, **risk}  # scenarios below are sized for Rs 1 lakh, independent of settings.toml
+    # scenarios below are sized for Rs 1 lakh with percent exits, independent of settings.toml
+    risk = {"capital": 100000.0, "exit_mode": "percent", "sizing_mode": "risk", **risk}
     s = replace(settings, risk=replace(settings.risk, **risk))
     return run_backtest(md, Scripted(signals), s, LOTS, start, end, list(underlyings))
 
@@ -211,3 +212,21 @@ def test_reward_risk_filter(settings):
     r = _run(settings, md, {("NIFTY", "09:40"): Signal("CE", 0, "low", expected_return_pct=30.0),
                             ("NIFTY", "10:30"): Signal("CE", 0, "ok", expected_return_pct=40.0)})
     assert r.skipped["reward_risk"] == 1 and len(r.trades) == 1 and r.trades.signal_reason.iloc[0] == "ok"
+
+
+
+def test_fixed_lots_always_four(settings):
+    md = FakeMarketData()
+    md.add_day("NIFTY", D1, 120, flat(180.0))
+    t = _run(settings, md, {("NIFTY", "09:40"): CE}, capital=200000.0, exit_mode="points",
+             sizing_mode="fixed_lots").trades.iloc[0]
+    assert (t.lots, t.qty) == (4, 260)
+
+
+def test_fixed_lots_daily_room(settings):
+    md = FakeMarketData()
+    stop_out = lambda k, t, i: 80.0 if i % 10 == 7 else 100.0  # every entry gaps through the 15-point stop
+    md.add_day("NIFTY", D1, 120, stop_out)
+    r = _run(settings, md, {("NIFTY", "09:40"): CE, ("NIFTY", "09:50"): CE}, capital=200000.0,
+             exit_mode="points", sizing_mode="fixed_lots", max_consecutive_losses=5)
+    assert len(r.trades) == 1 and r.skipped["daily_room"] == 1  # Rs 8k limit cannot cover a 2nd ~Rs 5.4k stop
