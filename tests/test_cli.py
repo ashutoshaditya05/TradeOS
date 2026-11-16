@@ -133,3 +133,10 @@ def test_parser_backtest_model_strategy():
 
 def test_parser_train():
     assert build_parser().parse_args(["train"]).underlying == "NIFTY"
+
+
+def test_console_text_is_safe_for_windows_console():
+    from optagent.cli import console_text
+    out = console_text("NOT READY: loses money (₹-42,785)")
+    assert out == "NOT READY: loses money (Rs -42,785)"
+    out.encode("cp1252")  # must not raise

@@ -310,6 +310,11 @@ def cmd_build_dataset(s: Settings, underlying: str, start: date | None, end: dat
     return 0
 
 
+def console_text(text: str) -> str:
+    """The Windows console (cp1252) cannot print the rupee sign; reports on disk keep it."""
+    return text.replace("₹", "Rs ")
+
+
 def _pick(summary: dict) -> dict:
     keys = ("net_pnl", "trades", "win_rate", "avg_win", "avg_loss", "max_drawdown", "max_drawdown_pct")
     out = {k: summary.get(k) for k in keys}
@@ -352,7 +357,7 @@ def cmd_train(s: Settings, underlying: str) -> int:
               "test": f"{VAL_END + timedelta(days=1)} .. {today}", "rows": len(df), "cost mode": s.costs.cost_mode}
     if res["status"] != "ok":
         write_model_report(out, res, None, {}, [], {}, params)
-        print(verdict(None))
+        print(console_text(verdict(None)))
         print(f"Report: {out}")
         return 1
     trading = set(md.trading_days(underlying, start, today + timedelta(days=10)))
@@ -382,7 +387,7 @@ def cmd_train(s: Settings, underlying: str) -> int:
             calibration.append({"bucket": int(b) + 1, "pred": float(g["pred"].mean()),
                                 "real": float(g["net_return"].mean()), "rows": int(len(g))})
     write_model_report(out, res, runs, monthly, calibration, skipped, params)
-    print(verdict(runs))
+    print(console_text(verdict(runs)))
     for period in ("validation", "test"):
         r = runs[period]
         print(f"{period}: model {r['model']['trades']:.0f} trades, net Rs {r['model']['net_pnl']:,.0f} | "
