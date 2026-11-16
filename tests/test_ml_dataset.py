@@ -64,3 +64,19 @@ def test_dataset_has_no_lookahead_columns(settings, tmp_path):
     df = build_dataset(_md(), "NIFTY", date(2026, 11, 17), date(2026, 11, 19), settings, 65, tmp_path)
     assert not set(FEATURE_COLUMNS) & set(LABEL_ONLY_COLUMNS)
     assert set(FEATURE_COLUMNS) <= set(df.columns) and "net_return" in df.columns and "day" in df.columns
+
+
+def test_cache_rebuilds_when_rules_change(settings, tmp_path, monkeypatch):
+    from dataclasses import replace
+    calls = []
+    real = ds.build_labels
+    monkeypatch.setattr(ds, "build_labels", lambda *a, **kw: (calls.append(1), real(*a, **kw))[1])
+    md = _md()
+    build_dataset(md, "NIFTY", date(2026, 11, 17), date(2026, 11, 19), settings, 65, tmp_path)
+    calls.clear()
+    changed = replace(settings, risk=replace(settings.risk, stop_loss_pct=30))
+    build_dataset(md, "NIFTY", date(2026, 11, 17), date(2026, 11, 19), changed, 65, tmp_path)
+    assert len(calls) == 2  # different rules -> different cache, recomputed
+    calls.clear()
+    build_dataset(md, "NIFTY", date(2026, 11, 17), date(2026, 11, 19), changed, 65, tmp_path)
+    assert calls == []

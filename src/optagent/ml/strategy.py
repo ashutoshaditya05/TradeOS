@@ -64,7 +64,8 @@ class ModelStrategy:
             self._days[key] = DayData(
                 underlying, day, md.index_bars(underlying, day), md.contract_bars(underlying, day),
                 md.index_bars(underlying, earlier[-1]) if earlier else None, md.index_bars(VIX_NAME, day),
-                expiry_for(day, underlying, self._trading), self._lot_size, self._settings.risk.capital,
+                expiry_for(day, underlying, self._trading, self._settings.holidays), self._lot_size,
+                self._settings.risk.capital,
                 self._settings.risk.max_risk_per_trade_pct)
         return self._days[key]
 

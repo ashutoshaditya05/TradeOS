@@ -9,8 +9,13 @@ from pathlib import Path
 import pandas as pd
 
 from optagent.config import Settings, exchange_of
-from optagent.ml.features import FEATURE_COLUMNS, DayData, candidate_features, expiry_for, index_features
-from optagent.ml.labels import LABEL_COLUMNS, build_labels
+import hashlib
+import json
+from dataclasses import asdict
+
+from optagent.ml.features import (FEATURE_COLUMNS, FEATURE_VERSION, DayData, candidate_features, expiry_for,
+                                  index_features)
+from optagent.ml.labels import DECISION_END, DECISION_START, DECISION_STEP_MIN, LABEL_COLUMNS, build_labels
 
 log = logging.getLogger(__name__)
 
@@ -27,7 +32,7 @@ def build_day(md, underlying: str, day: date, prev_day: date | None, settings: S
         return pd.DataFrame(columns=LABEL_COLUMNS + FEATURE_COLUMNS + ["day"])
     dd = DayData(underlying, day, md.index_bars(underlying, day), md.contract_bars(underlying, day),
                  md.index_bars(underlying, prev_day) if prev_day else None, md.index_bars(VIX_NAME, day),
-                 expiry_for(day, underlying, trading_days), lot_size, settings.risk.capital,
+                 expiry_for(day, underlying, trading_days, settings.holidays), lot_size, settings.risk.capital,
                  settings.risk.max_risk_per_trade_pct)
     feats = []
     for t, group in labels.groupby("decision_ts", sort=False):
@@ -40,10 +45,19 @@ def build_day(md, underlying: str, day: date, prev_day: date | None, settings: S
     return out[nan_share <= MAX_NAN_SHARE].reset_index(drop=True)
 
 
+def cache_key(settings: Settings, lot_size: int) -> str:
+    """Everything that changes a label or a feature: rules, costs, lot size, grid, feature version."""
+    spec = {"risk": asdict(settings.risk), "costs": asdict(settings.costs), "lot_size": lot_size,
+            "feature_version": FEATURE_VERSION, "grid": [str(DECISION_START), str(DECISION_END), DECISION_STEP_MIN],
+            "max_nan_share": MAX_NAN_SHARE}
+    return hashlib.sha1(json.dumps(spec, sort_keys=True, default=str).encode()).hexdigest()[:12]
+
+
 def build_dataset(md, underlying: str, start: date, end: date, settings: Settings, lot_size: int,
                   cache_dir: Path) -> pd.DataFrame:
-    """All rows in [start, end); each day cached as Parquet so re-runs only compute new days."""
-    folder = Path(cache_dir) / underlying
+    """All rows in [start, end); each day cached as Parquet (under a key of the rules and feature version)
+    so re-runs only compute new days and a rule change never reuses stale labels."""
+    folder = Path(cache_dir) / underlying / cache_key(settings, lot_size)
     folder.mkdir(parents=True, exist_ok=True)
     around = md.trading_days(underlying, start - timedelta(days=10), end + timedelta(days=10))
     trading = set(around)

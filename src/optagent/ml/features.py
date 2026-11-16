@@ -13,10 +13,12 @@ from datetime import date, datetime, time, timedelta
 import numpy as np
 import pandas as pd
 
-from optagent.ml.greeks import bs_greeks
+from optagent.ml.greeks import bs_greeks, implied_vol
 from optagent.ml.labels import atm_and_step
 
 NAN = float("nan")
+# Bump when feature definitions change: the dataset cache is keyed on it.
+FEATURE_VERSION = 2  # v2: IV computed from option prices instead of the vendor's IV
 OPENING_RANGE_END = time(9, 30)
 EXPIRY_CLOSE = time(15, 30)
 NIFTY_TUESDAY_FROM = date(2025, 9, 1)  # NIFTY weekly expiry moved from Thursday to Tuesday
@@ -34,7 +36,7 @@ CONTRACT_FEATURES = [
 FEATURE_COLUMNS = INDEX_FEATURES + CONTRACT_FEATURES
 
 
-def expiry_for(day: date, underlying: str, trading_days: set[date]) -> date:
+def expiry_for(day: date, underlying: str, trading_days: set[date], holidays: frozenset[date] = frozenset()) -> date:
     """Nearest NIFTY weekly expiry on/after `day` (Thu until 2025-08-31, Tue after); holiday -> previous trading day."""
     if underlying != "NIFTY":
         raise ValueError(f"expiry calendar only defined for NIFTY, not {underlying}")
@@ -43,7 +45,7 @@ def expiry_for(day: date, underlying: str, trading_days: set[date]) -> date:
     def trading(d: date) -> bool:
         if last_known is not None and d <= last_known:
             return d in trading_days
-        return d.weekday() < 5
+        return d.weekday() < 5 and d not in holidays
 
     thursday = day + timedelta(days=(3 - day.weekday()) % 7)
     if thursday < NIFTY_TUESDAY_FROM:
@@ -77,9 +79,23 @@ class DayData:
         self.vix_ts = list(vix["ts"])
         self.vix_o = vix["open"].to_numpy(dtype=float) if len(vix) else np.array([])
         self.vix_c = vix["close"].to_numpy(dtype=float) if len(vix) else np.array([])
-        self.quote = {(r.strike, r.option_type, r.ts): (float(r.close), float(r.iv), float(r.oi))
-                      for r in contract_bars.itertuples(index=False)}
+        iv = self._computed_iv(contract_bars, expiry)
+        self.quote = {(r.strike, r.option_type, r.ts): (float(r.close), float(v), float(r.oi))
+                      for r, v in zip(contract_bars.itertuples(index=False), iv)}
         self.chain_at = {t: g for t, g in contract_bars.groupby("ts")}
+
+    def _computed_iv(self, contracts: pd.DataFrame, expiry: date) -> np.ndarray:
+        """Our own IV for every contract bar: from its close, the index close at the same minute and the time
+        left to 15:30 on expiry day. The vendor's IV column is ignored."""
+        if contracts.empty:
+            return np.array([])
+        close_at = dict(zip(self.ts, self.c))
+        spots = np.array([close_at.get(t, np.nan) for t in contracts["ts"]], dtype=float)
+        tz = contracts["ts"].iloc[0].tzinfo
+        expiry_ts = pd.Timestamp(datetime.combine(expiry, EXPIRY_CLOSE, tzinfo=tz))
+        t_years = (expiry_ts - pd.to_datetime(contracts["ts"])).dt.total_seconds().to_numpy() / (365 * 86400)
+        return implied_vol(contracts["close"].to_numpy(dtype=float), spots, contracts["strike"].to_numpy(dtype=float),
+                           t_years, (contracts["option_type"] == "CE").to_numpy())
 
     def spot(self, t: datetime) -> float:
         return float(self.c[self.pos[t]])

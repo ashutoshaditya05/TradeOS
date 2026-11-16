@@ -125,3 +125,28 @@ def test_expiry_matches_data():
     # every expiring ATM option is cheaper at 15:25 than any non-expiring one (Jan-Feb 2024: <=11.4 vs >=44)
     assert max(expiry_mins) < min(other_mins)
     assert np.median(expiry_mins) < 1.0
+
+
+def test_expiry_rule_uses_holiday_list_beyond_data():
+    # data ends 2026-11-16; 2026-11-24 (Tue) is a listed holiday -> expiry moves to Mon 2026-11-23
+    known = {date(2026, 11, 13), date(2026, 11, 16)}
+    assert expiry_for(date(2026, 11, 18), "NIFTY", known, holidays=frozenset({date(2026, 11, 24)})) == date(2026, 11, 23)
+
+
+def test_implied_vol_recovers_sigma():
+    from optagent.ml.greeks import bs_price, implied_vol
+    for typ in ("CE", "PE"):
+        for k in (24800.0, 25000.0, 25200.0):
+            p = bs_price(25000.0, k, 14.0, 3 / 365, typ)
+            assert implied_vol(np.array([p]), np.array([25000.0]), np.array([k]), np.array([3 / 365]),
+                               np.array([typ == "CE"]))[0] == pytest.approx(14.0, abs=0.01)
+    below_intrinsic = implied_vol(np.array([150.0]), np.array([25000.0]), np.array([24800.0]), np.array([3 / 365]),
+                                  np.array([True]))
+    assert math.isnan(below_intrinsic[0])
+
+
+def test_day_data_uses_computed_iv_not_vendor():
+    con = _contracts(D)
+    con["iv"] = 999.0  # vendor value must be ignored
+    f = candidate_features(_day(contracts=con), T, 25000.0, "CE", 0)
+    assert 0 < f["iv"] < 200
