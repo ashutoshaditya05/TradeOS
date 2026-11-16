@@ -64,6 +64,9 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--retry-empty", action="store_true", help="re-download chunks that were saved empty")
     sub.add_parser("status", help="show feed health and what data is stored")
     sub.add_parser("refresh-instruments", help="download current option lot sizes from Dhan")
+    sd = sub.add_parser("scalp-dataset", help="build (or extend) the cached scalp training rows")
+    sd.add_argument("--start", type=date.fromisoformat, default=None)
+    sd.add_argument("--end", type=date.fromisoformat, default=None)
     tr = sub.add_parser("train", help="train the ML model and evaluate it on 2025 (validation) and 2026 (test)")
     tr.add_argument("--underlying", choices=["NIFTY"], default="NIFTY")
     bd = sub.add_parser("build-dataset", help="build (or extend) the cached ML training rows")
@@ -293,6 +296,24 @@ def ml_dir(s: Settings) -> Path:
     return s.data_dir / "ml"
 
 
+def cmd_scalp_dataset(s: Settings, start: date | None, end: date | None) -> int:
+    from optagent.ml.scalp_dataset import build_scalp_dataset
+
+    today = _now(s).date()
+    end = end or today
+    start = start or end - timedelta(days=365 * s.backfill_years)
+    lots = load_lot_sizes(s, httpx.Client(timeout=120), today)
+    md = MarketData(ParquetStore(s.data_dir))
+    df = build_scalp_dataset(md, "NIFTY", start, end, s, lots["NIFTY"], ml_dir(s) / "dataset")
+    if df.empty:
+        print(f"No scalp rows for {start}..{end}")
+        return 1
+    print(f"NIFTY scalp: {len(df):,} rows over {df['day'].nunique()} days")
+    for year, n in df.groupby(df["ts"].dt.year).size().items():
+        print(f"  {year}: {n:,}")
+    return 0
+
+
 def cmd_build_dataset(s: Settings, underlying: str, start: date | None, end: date | None) -> int:
     today = _now(s).date()
     end = end or today
@@ -435,6 +456,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "backfill":
             return cmd_backfill(s, args.what, args.underlying, args.start, args.end,
                                 args.force, args.allow_empty, args.retry_empty, args.offsets)
+        if args.command == "scalp-dataset":
+            return cmd_scalp_dataset(s, args.start, args.end)
         if args.command == "train":
             return cmd_train(s, args.underlying)
         if args.command == "build-dataset":

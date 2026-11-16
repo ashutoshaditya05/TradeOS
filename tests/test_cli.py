@@ -140,3 +140,8 @@ def test_console_text_is_safe_for_windows_console():
     out = console_text("NOT READY: loses money (₹-42,785)")
     assert out == "NOT READY: loses money (Rs -42,785)"
     out.encode("cp1252")  # must not raise
+
+
+def test_parser_scalp_dataset():
+    a = build_parser().parse_args(["scalp-dataset", "--start", "2025-01-01"])
+    assert a.command == "scalp-dataset" and a.start.isoformat() == "2025-01-01"

@@ -1,6 +1,6 @@
 """Scalp labels.
 
-direction_labels: which way NIFTY went over the next 15 / 30 minutes, relative to a 'sideways' band taken
+direction_labels: which way NIFTY went over the next 15 / 30 minutes (columns fwd_ret_h, band_h, dir_h), relative to a 'sideways' band taken
                   from the previous 20 trading days at the same minute of day (past data only).
 trade_labels:     what the user's scalp on the 1-ITM option (CE offset -1, PE offset +1) would really have
                   made at 4 lots after costs, replayed through the backtester's own PositionManager.
@@ -64,7 +64,8 @@ def direction_labels(index_by_day: dict[date, pd.DataFrame], horizons: tuple[int
                 band[ok] = 0.5 * med[minute[ok]]
             label = np.where(np.isnan(ret) | np.isnan(band), np.nan,
                              np.where(ret > band, UP, np.where(ret < -band, DOWN, SIDEWAYS)))
-            out[f"ret_{h}"], out[f"band_{h}"], out[f"dir_{h}"] = ret, band, label
+            # "fwd_" = the FUTURE move being predicted; never a model input (past returns are ret_k features)
+            out[f"fwd_ret_{h}"], out[f"band_{h}"], out[f"dir_{h}"] = ret, band, label
             by_minute = np.full(SESSION_MINUTES, np.nan)
             ok = (minute >= 0) & (minute < SESSION_MINUTES)
             by_minute[minute[ok]] = np.abs(ret[ok])

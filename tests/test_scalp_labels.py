@@ -33,8 +33,8 @@ def test_direction_classes_and_band():
     row = lab[lab.ts == datetime(d.year, d.month, d.day, 9, 30, tzinfo=IST)].iloc[0]
     prev = [abs(by_day[p].close.iloc[30] / by_day[p].close.iloc[15] - 1) for p in DAYS[4:24]]
     assert row.band_15 == pytest.approx(0.5 * float(np.median(prev)))
-    assert row.ret_15 == pytest.approx(by_day[d].close.iloc[30] / by_day[d].close.iloc[15] - 1)
-    expected = 2 if row.ret_15 > row.band_15 else (0 if row.ret_15 < -row.band_15 else 1)
+    assert row.fwd_ret_15 == pytest.approx(by_day[d].close.iloc[30] / by_day[d].close.iloc[15] - 1)
+    expected = 2 if row.fwd_ret_15 > row.band_15 else (0 if row.fwd_ret_15 < -row.band_15 else 1)
     assert row.dir_15 == expected
     assert math.isnan(lab[lab.ts.dt.date == DAYS[5]].band_15.iloc[20])  # fewer than 20 previous days
 
@@ -46,13 +46,13 @@ def test_band_uses_only_previous_days():
     la, lb = direction_labels(a), direction_labels(b)
     day = lambda lab: lab[lab.ts.dt.date == DAYS[24]]
     assert np.allclose(day(la).band_30.to_numpy(), day(lb).band_30.to_numpy(), equal_nan=True)
-    assert not np.allclose(day(la).ret_30.to_numpy(), day(lb).ret_30.to_numpy(), equal_nan=True)
+    assert not np.allclose(day(la).fwd_ret_30.to_numpy(), day(lb).fwd_ret_30.to_numpy(), equal_nan=True)
 
 
 def test_ret_never_crosses_day():
     lab = direction_labels(_days())
     last = lab[lab.ts.dt.date == DAYS[10]].tail(15)
-    assert last.ret_15.isna().all() and last.dir_15.isna().all()
+    assert last.fwd_ret_15.isna().all() and last.dir_15.isna().all()
 
 
 def test_trade_labels_itm_strikes(scalp_settings):
