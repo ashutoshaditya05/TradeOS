@@ -107,6 +107,8 @@ def trade_frame(df: pd.DataFrame) -> pd.DataFrame:
         mapping = {f"{side}_{f}": f for f in STRIKE_FIELDS}
         part = df[["ts", "day", *mapping, *P_COLS, f"{side}_profit"]].rename(columns=mapping)
         part = part.rename(columns={f"{side}_profit": "target"})
+        # labels are True/False with gaps (no contract that minute) -> object dtype; make them 1.0/0.0/NaN
+        part["target"] = part["target"].astype("float64")
         part["is_ce"], part["side"] = is_ce, side
         parts.append(part)
     return pd.concat(parts, ignore_index=True)

@@ -97,3 +97,18 @@ def test_run_walk_forward_writes_predictions(tmp_path):
     traded = preds.dropna(subset=["p_profit_ce"])
     assert pd.to_datetime(traded.ts).dt.tz_convert("Asia/Kolkata").dt.date.min() >= wf.VALID_START
     assert set(json.loads((out / "models.json").read_text())) == {"direction_15", "direction_30", "trade"}
+
+
+def test_trade_targets_with_gaps_are_numeric():
+    # real labels are True/False with gaps (no contract at that minute) -> pandas object dtype
+    df = _synthetic(start=date(2023, 1, 2), end=date(2025, 3, 31))
+    oof = pd.concat([wf.walk_forward_direction(df, h, SMALL[0], date(2023, 7, 1), rounds=10).drop(columns="fold_month")
+                     .set_index("ts") for h in (15, 30)], axis=1).reset_index()
+    with_oof = df.merge(oof, on="ts", how="left")
+    for side in ("ce", "pe"):
+        col = with_oof[f"{side}_profit"].astype(bool).astype(object)
+        col.iloc[::7] = None
+        with_oof[f"{side}_profit"] = col
+    assert with_oof["ce_profit"].dtype == object
+    assert wf.select_trade_setting(with_oof, SMALL_TRADE, rounds=10) == 0
+    assert wf.trade_frame(with_oof)["target"].dtype == float
