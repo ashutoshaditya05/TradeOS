@@ -58,6 +58,28 @@ uv run optagent backfill rolling --underlying NIFTY --offsets 3
 uv run optagent backfill rolling --underlying SENSEX --offsets 3 --start 2023-05-15
 ```
 
+## Backtesting
+
+```
+uv run optagent refresh-instruments                       # current lot sizes (NIFTY 65, BANKNIFTY 30, SENSEX 20)
+uv run optagent backtest                                  # NIFTY, opening-range breakout, last 5 years
+uv run optagent backtest --start 2025-01-01 --end 2026-01-01 --capital 100000 --cost-mode historical
+```
+
+The backtest replays real 1-minute option prices: Dhan's expired-options history, plus the recorder's own
+candles where available. It never uses synthetic prices. It applies the rules in `config/settings.toml`
+`[risk]`:
+- stop-loss 25%, trailing to breakeven, then peak − initial risk
+- 30-minute time exit; square-off at 15:15; no entries after 14:45
+- 2% risk per trade; 4% daily loss limit
+- at most 5 trades a day; stop for the day after 2 losses in a row
+
+Costs come from `[costs]`: brokerage, STT 0.15%, exchange charges, SEBI fee, stamp duty, GST and slippage.
+
+A signal fills at the next minute's open (no lookahead). Each run writes `reports/backtest-*/summary.md`,
+which leads with **average win vs average loss**, plus `trades.csv` and `daily.csv`. "Signals not traded"
+explains skips, e.g. `size_below_one_lot` when the premium is too high for your capital and risk.
+
 ## Where the data goes
 
 `data/` (Parquet, one folder per dataset):

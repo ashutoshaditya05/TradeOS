@@ -113,3 +113,14 @@ def test_parser_backfill_offsets():
     a = build_parser().parse_args(["backfill", "rolling", "--offsets", "3"])
     assert a.offsets == 3
     assert build_parser().parse_args(["backfill", "rolling"]).offsets is None
+
+
+def test_cli_backtest_no_data(tmp_path, capsys):
+    rc = main(["--settings", _tmp_settings(tmp_path), "backtest", "--start", "2026-01-01", "--end", "2026-02-01"])
+    assert rc == 1
+    assert "No option data for this range yet" in capsys.readouterr().out
+
+
+def test_parser_backtest_defaults():
+    a = build_parser().parse_args(["backtest"])
+    assert a.strategy == "orb" and a.underlying == "NIFTY" and a.capital is None and a.cost_mode is None

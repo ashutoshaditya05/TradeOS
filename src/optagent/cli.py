@@ -15,7 +15,14 @@ from pathlib import Path
 import httpx
 from dotenv import load_dotenv
 
+from dataclasses import replace
+
+from optagent.backtest.data import MarketData
+from optagent.backtest.engine import run_backtest
+from optagent.backtest.report import summarize, write_report
+from optagent.backtest.strategy import OpeningRangeBreakout
 from optagent.config import Settings, load_settings
+from optagent.instruments import load_lot_sizes
 from optagent.dhan.auth import Credentials, TokenProvider
 from optagent.dhan.client import PATIENT_BACKOFFS, PATIENT_MIN_INTERVAL, DhanClient
 from optagent.dhan.errors import DhanAccessError, DhanAuthError, DhanInputError
@@ -54,6 +61,14 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--allow-empty", action="store_true", help="accept long runs of empty answers (old SENSEX data)")
     b.add_argument("--retry-empty", action="store_true", help="re-download chunks that were saved empty")
     sub.add_parser("status", help="show feed health and what data is stored")
+    sub.add_parser("refresh-instruments", help="download current option lot sizes from Dhan")
+    bt = sub.add_parser("backtest", help="replay history with a strategy and the fixed risk rules")
+    bt.add_argument("--strategy", choices=["orb"], default="orb")
+    bt.add_argument("--underlying", choices=["NIFTY", "SENSEX", "BANKNIFTY", "ALL"], default="NIFTY")
+    bt.add_argument("--start", type=date.fromisoformat, default=None)
+    bt.add_argument("--end", type=date.fromisoformat, default=None)
+    bt.add_argument("--capital", type=float, default=None)
+    bt.add_argument("--cost-mode", choices=["current", "historical"], default=None)
     return p
 
 
@@ -194,6 +209,62 @@ def cmd_backfill(s: Settings, what: str, underlying: str, start: date | None, en
     return 0
 
 
+STRATEGIES = {"orb": OpeningRangeBreakout}
+
+
+def cmd_refresh_instruments(s: Settings) -> int:
+    lots = load_lot_sizes(s, httpx.Client(timeout=120), _now(s).date(), max_age_days=0)
+    for name, lot in lots.items():
+        print(f"{name}: lot size {lot}")
+    return 0
+
+
+def cmd_backtest(s: Settings, strategy_name: str, underlying: str, start: date | None, end: date | None,
+                 capital: float | None, cost_mode: str | None) -> int:
+    today = _now(s).date()
+    end = end or today
+    start = start or end - timedelta(days=365 * s.backfill_years)
+    if capital is not None:
+        s = replace(s, risk=replace(s.risk, capital=capital))
+    if cost_mode is not None:
+        s = replace(s, costs=replace(s.costs, cost_mode=cost_mode))
+    underlyings = list(s.indices) if underlying == "ALL" else [underlying]
+    md = MarketData(ParquetStore(s.data_dir))
+    if not any(md.trading_days(u, start, end) for u in underlyings):
+        print(f"No option data for this range yet ({start}..{end}, {', '.join(underlyings)}).")
+        return 1
+    lots = load_lot_sizes(s, httpx.Client(timeout=120), today)
+    result = run_backtest(md, STRATEGIES[strategy_name](), s, lots, start, end, underlyings)
+    vix_open = {}
+    for d in result.daily["day"]:
+        vix = md.index_bars("INDIAVIX", d)
+        if not vix.empty:
+            vix_open[d] = float(vix["open"].iloc[0])
+    summary = summarize(result, s.risk.capital, vix_open)
+    out = s.project_root / "reports" / f"backtest-{strategy_name}-{datetime.now():%Y%m%d-%H%M%S}"
+    params = {"strategy": strategy_name, "underlyings": ", ".join(underlyings), "range": f"{start} .. {end}",
+              "capital": f"₹{s.risk.capital:,.0f}", "risk per trade": f"{s.risk.max_risk_per_trade_pct}%",
+              "stop loss": f"{s.risk.stop_loss_pct}%", "max daily loss": f"{s.risk.max_daily_loss_pct}%",
+              "cost mode": s.costs.cost_mode, "lot sizes": ", ".join(f"{u} {lots[u]}" for u in underlyings),
+              "trading days": len(result.daily)}
+    write_report(result, summary, out, params)
+
+    def rs(x):
+        return "n/a" if x is None else f"Rs {x:,.0f}"
+
+    print(f"Trades: {summary['trades']} over {len(result.daily)} trading days")
+    if summary["trades"]:
+        print(f"Avg win {rs(summary['avg_win'])} | Avg loss {rs(summary['avg_loss'])} | "
+              f"Win rate {summary['win_rate'] * 100:.1f}%")
+        print(f"Net P&L after costs {rs(summary['net_pnl'])} ({summary['return_pct']:.2f}%) | "
+              f"Costs paid {rs(summary['total_costs'])} | Max drawdown {rs(summary['max_drawdown'])}")
+    skipped = {k: v for k, v in summary["skipped"].items() if v}
+    if skipped:
+        print("Signals not traded:", ", ".join(f"{k} {v}" for k, v in skipped.items()))
+    print(f"Report: {out}")
+    return 0
+
+
 def _dataset_summary(data_dir: Path, dataset: str) -> str:
     folder = data_dir / dataset
     if dataset == "rolling_1m":
@@ -233,6 +304,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "backfill":
             return cmd_backfill(s, args.what, args.underlying, args.start, args.end,
                                 args.force, args.allow_empty, args.retry_empty, args.offsets)
+        if args.command == "refresh-instruments":
+            return cmd_refresh_instruments(s)
+        if args.command == "backtest":
+            return cmd_backtest(s, args.strategy, args.underlying, args.start, args.end, args.capital,
+                                args.cost_mode)
         return cmd_status(s)
     except DhanAccessError as exc:
         print(f"Data API not subscribed on this Dhan account (or segment not active): {exc}", file=sys.stderr)
