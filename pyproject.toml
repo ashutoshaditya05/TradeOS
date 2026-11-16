@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [project.scripts]
-optagent = "optagent:main"
+optagent = "optagent.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.12.23,<0.13.0"]
