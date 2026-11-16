@@ -235,3 +235,21 @@ def test_token_get_network_error_is_retried():
     c = DhanClient("1100", FlakyGet(), httpx.Client(transport=httpx.MockTransport(lambda r: OK_CHAIN)),
                    sleep=clock.sleep, monotonic=clock.monotonic)
     assert c.option_chain(13, "IDX_I", date(2026, 11, 17))["status"] == "success"
+
+
+def test_patient_backoffs_and_pace_are_configurable():
+    captured: list = []
+    queue = [httpx.Response(429)] * 5 + [OK_CHAIN, OK_CHAIN]
+
+    def handler(request):
+        captured.append(request)
+        return queue.pop(0)
+
+    clock = MonoClock()
+    c = DhanClient("1100", FakeTokens(), httpx.Client(transport=httpx.MockTransport(handler)),
+                   sleep=clock.sleep, monotonic=clock.monotonic,
+                   backoffs=(2.0, 5.0, 15.0, 30.0, 60.0), min_interval=0.3)
+    assert c.option_chain(13, "IDX_I", date(2026, 11, 17))["status"] == "success"
+    assert [s for s in clock.slept if s >= 2.0] == [2.0, 5.0, 15.0, 30.0, 60.0]
+    c.option_chain(13, "IDX_I", date(2026, 11, 24))
+    assert len(captured) == 7

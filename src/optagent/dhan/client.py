@@ -23,7 +23,10 @@ log = logging.getLogger(__name__)
 DATA_MIN_INTERVAL = 0.2  # Data APIs: 5 requests / second
 IDENTICAL_MIN_INTERVAL = 3.0  # Option chain: 1 identical request / 3 seconds
 IDENTICAL_THROTTLED_PATHS = ("/optionchain", "/optionchain/expirylist")
-BACKOFFS = (1.0, 2.0, 4.0)
+BACKOFFS = (1.0, 2.0, 4.0)  # live recorder: stay on time
+# Bulk history downloads can wait: Dhan sometimes refuses several requests in a row (DH-904).
+PATIENT_BACKOFFS = (2.0, 5.0, 15.0, 30.0, 60.0, 120.0)
+PATIENT_MIN_INTERVAL = 0.3
 ROLLING_FIELDS = ["open", "high", "low", "close", "iv", "volume", "strike", "oi", "spot"]
 
 
@@ -36,6 +39,8 @@ class DhanClient:
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
         base_url: str = "https://api.dhan.co/v2",
+        backoffs: tuple[float, ...] = BACKOFFS,
+        min_interval: float = DATA_MIN_INTERVAL,
     ):
         self._client_id = client_id
         self._tokens = tokens
@@ -45,6 +50,8 @@ class DhanClient:
         self._base_url = base_url.rstrip("/")
         self._last_call: float | None = None
         self._last_identical: dict[str, float] = {}
+        self._backoffs = tuple(backoffs)
+        self._min_interval = min_interval
 
     # -- plumbing -----------------------------------------------------------
 
@@ -52,7 +59,7 @@ class DhanClient:
         now = self._monotonic()
         wait = 0.0
         if self._last_call is not None:
-            wait = max(wait, self._last_call + DATA_MIN_INTERVAL - now)
+            wait = max(wait, self._last_call + self._min_interval - now)
         if identical_key is not None and identical_key in self._last_identical:
             wait = max(wait, self._last_identical[identical_key] + IDENTICAL_MIN_INTERVAL - now)
         if wait > 0:
@@ -96,11 +103,11 @@ class DhanClient:
                 force_refresh = True
                 log.warning("Dhan auth error on %s; refreshing token once", path)
             except (DhanRateLimitError, DhanServerError, httpx.TransportError) as exc:
-                if attempt >= len(BACKOFFS):
+                if attempt >= len(self._backoffs):
                     raise
                 log.warning("Dhan %s failed (%s); retry %d in %.0fs", path, type(exc).__name__,
-                            attempt + 1, BACKOFFS[attempt])
-                self._sleep(BACKOFFS[attempt])
+                            attempt + 1, self._backoffs[attempt])
+                self._sleep(self._backoffs[attempt])
                 attempt += 1
 
     # -- endpoints ----------------------------------------------------------

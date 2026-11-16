@@ -17,7 +17,7 @@ from dotenv import load_dotenv
 
 from optagent.config import Settings, load_settings
 from optagent.dhan.auth import Credentials, TokenProvider
-from optagent.dhan.client import DhanClient
+from optagent.dhan.client import PATIENT_BACKOFFS, PATIENT_MIN_INTERVAL, DhanClient
 from optagent.dhan.errors import DhanAccessError, DhanAuthError, DhanInputError
 from optagent.eod import VIX_NAME, catch_up_eod, eod_done, run_eod
 from optagent.health import FeedHealth, notify
@@ -73,11 +73,14 @@ def _setup_logging(s: Settings) -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
-def _build_client(s: Settings) -> tuple[TokenProvider, DhanClient]:
+def _build_client(s: Settings, patient: bool = False) -> tuple[TokenProvider, DhanClient]:
     load_dotenv(s.project_root / ".env")
     creds = Credentials.from_env(os.environ)
     http = httpx.Client(timeout=30)
     tokens = TokenProvider(creds, s.project_root / ".dhan_token.json", http)
+    if patient:  # bulk downloads: slower pace, long waits when Dhan says "too many requests"
+        return tokens, DhanClient(creds.client_id, tokens, http, backoffs=PATIENT_BACKOFFS,
+                                  min_interval=PATIENT_MIN_INTERVAL)
     return tokens, DhanClient(creds.client_id, tokens, http)
 
 
@@ -170,7 +173,7 @@ def cmd_backfill(s: Settings, what: str, underlying: str, start: date | None, en
         return 2
     end = end or now.date()
     start = start or end - timedelta(days=365 * s.backfill_years)
-    _, client = _build_client(s)
+    _, client = _build_client(s, patient=True)
     store = ParquetStore(s.data_dir)
     names = list(s.indices) if underlying in ("ALL", "VIX") else [underlying]
     if underlying == "VIX":

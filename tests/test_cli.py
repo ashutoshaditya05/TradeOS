@@ -43,7 +43,7 @@ def test_input_error_prints_clear_message(tmp_path, capsys, monkeypatch):
 
     fake = FakeDhanClient()
     fake.fail["rolling_option"] = lambda kw: DhanInputError("bad values", "DH-905")
-    monkeypatch.setattr(cli, "_build_client", lambda s: (None, fake))
+    monkeypatch.setattr(cli, "_build_client", lambda s, **kw: (None, fake))
     _fixed_now(monkeypatch, 2026, 11, 17, 20, 0)  # evening: outside the market-hours guard
     rc = main(["--settings", _tmp_settings(tmp_path), "backfill", "rolling", "--underlying", "NIFTY",
                "--start", "2026-01-01", "--end", "2026-01-31"])
@@ -62,7 +62,7 @@ def _fixed_now(monkeypatch, *args):
 def _no_client(monkeypatch):
     from optagent import cli
 
-    def boom(s):
+    def boom(s, **kw):
         raise AssertionError("must not log in")
 
     monkeypatch.setattr(cli, "_build_client", boom)
@@ -93,7 +93,7 @@ def test_backfill_allowed_with_force(tmp_path, monkeypatch):
     _fixed_now(monkeypatch, 2026, 11, 17, 10, 0)
     fake = FakeDhanClient()
     fake.intraday_fn = lambda **kw: {"open": [], "high": [], "low": [], "close": [], "volume": [], "timestamp": []}
-    monkeypatch.setattr(cli, "_build_client", lambda s: (None, fake))
+    monkeypatch.setattr(cli, "_build_client", lambda s, **kw: (None, fake))
     assert main(["--settings", _tmp_settings(tmp_path), "backfill", "index", "--underlying", "NIFTY",
                  "--start", "2026-11-10", "--end", "2026-11-12", "--force"]) == 0
 
@@ -103,7 +103,7 @@ def test_record_warns_when_holidays_missing_for_year(tmp_path, monkeypatch):
     from tests.fakes import FakeDhanClient
     notes: list = []
     monkeypatch.setattr(cli, "notify", lambda title, msg: notes.append((title, msg)))
-    monkeypatch.setattr(cli, "_build_client", lambda s: (None, FakeDhanClient()))
+    monkeypatch.setattr(cli, "_build_client", lambda s, **kw: (None, FakeDhanClient()))
     _fixed_now(monkeypatch, 2027, 1, 2, 9, 0)
     assert main(["--settings", _tmp_settings(tmp_path), "record"]) == 0  # Saturday: nothing to record
     assert any("2027" in msg for _, msg in notes)
