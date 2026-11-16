@@ -220,3 +220,12 @@ def test_one_empty_holiday_chunk_does_not_trip(settings, tmp_path):
     store = ParquetStore(tmp_path)
     backfill_rolling(settings.indices["NIFTY"], g, g + timedelta(days=8), 10, client, store)
     assert store.exists("rolling_1m", {"idx": "NIFTY", "flag": "WEEK", "code": "1"}, f"{holiday:%Y%m%d}_CE_+0")
+
+
+def test_index_backfill_drops_out_of_session_candles(tmp_path):
+    client = FakeDhanClient()
+    times = [datetime(2021, 11, 18, h, m, tzinfo=IST) for h, m in ((5, 40), (9, 15), (9, 16), (15, 29), (19, 25))]
+    client.intraday_fn = lambda **kw: make_candles(times)
+    store = ParquetStore(tmp_path)
+    assert backfill_index("NIFTY", 13, date(2021, 11, 18), date(2021, 11, 19), client, store) == 3
+    assert sorted(store.read("index_1m").ts.dt.strftime("%H:%M")) == ["09:15", "09:16", "15:29"]

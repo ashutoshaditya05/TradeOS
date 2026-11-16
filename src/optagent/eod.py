@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
 import pandas as pd
 
 from optagent.config import Settings
 from optagent.dhan.errors import DhanAccessError, DhanAuthError, DhanError
-from optagent.dhan.parse import check_session_times, parse_candles
+from optagent.dhan.parse import check_session_times, clip_to_session, parse_candles
 from optagent.storage import ParquetStore
 
 log = logging.getLogger(__name__)
@@ -48,6 +48,7 @@ def _index_candles(day: date, s: Settings, client, store: ParquetStore) -> tuple
             failures += 1
             continue
         check_session_times(df)
+        df = clip_to_session(df, s.market_open, time(15, 30))  # the index itself stops at 15:30
         store.write(df, "index_1m", {"idx": name, "day": day.isoformat()}, "data", overwrite=True)
         rows += len(df)
     return rows, failures

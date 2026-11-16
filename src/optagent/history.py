@@ -13,7 +13,7 @@ import pandas as pd
 
 from optagent.config import IndexSpec
 from optagent.dhan.errors import DhanDataError
-from optagent.dhan.parse import ROLLING_COLUMNS, check_session_times, parse_candles, parse_rolling
+from optagent.dhan.parse import ROLLING_COLUMNS, check_session_times, clip_to_session, parse_candles, parse_rolling
 from optagent.storage import ParquetStore
 
 log = logging.getLogger(__name__)
@@ -61,6 +61,7 @@ def backfill_index(name: str, security_id: int, start: date, end: date, client, 
             log.info("%s index backfill: no candles for %s..%s", name, cs, ce)
             continue
         check_session_times(df)
+        df = clip_to_session(df, SESSION_OPEN, SESSION_CLOSE)
         for day, day_df in df.groupby(df["ts"].dt.date):
             part = {"idx": name, "day": day.isoformat()}
             if store.exists("index_1m", part, "data"):
@@ -142,6 +143,7 @@ def backfill_rolling(spec: IndexSpec, start: date, end: date, offsets: int, clie
                 chunk_calls += 1
                 if not df.empty:
                     check_session_times(df)
+                    df = clip_to_session(df)
                 # A newer answer for this chunk replaces any earlier partial one (no overlapping rows).
                 store.delete_matching("rolling_1m", part, f"{base}_to*")
                 store.write(df, "rolling_1m", part, file_name, overwrite=True)

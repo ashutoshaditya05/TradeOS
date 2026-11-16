@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, time
 
 import pandas as pd
 import pytest
@@ -112,3 +112,23 @@ def test_parse_option_chain_fixed_dtypes():
         for col in ("ltp", "bid", "bid_qty", "ask", "ask_qty", "oi", "prev_oi", "volume", "iv", "delta"):
             assert frame[col].dtype == "float64", col
         assert str(frame.security_id.dtype) == "Int64"
+
+
+def _times(*hm):
+    return pd.DataFrame({"ts": [datetime(2021, 11, 18, h, m, tzinfo=IST) for h, m in hm], "close": range(len(hm))})
+
+
+def test_check_session_times_tolerates_a_few_junk_rows():
+    # Old Dhan index data (2021) carries stray candles at 05:40 and 19:25 next to a normal session.
+    check_session_times(_times(*[(9, 15 + i) for i in range(10)], (5, 40), (19, 25)))
+
+
+def test_check_session_times_flags_mostly_shifted_data():
+    with pytest.raises(TimestampOffsetError):
+        check_session_times(_times(*[(3, 45 + i) for i in range(10)], (9, 30)))
+
+
+def test_clip_to_session_drops_out_of_hours_rows():
+    from optagent.dhan.parse import clip_to_session
+    out = clip_to_session(_times((5, 40), (9, 15), (15, 30), (15, 31), (19, 25)), time(9, 15), time(15, 30))
+    assert [t.strftime("%H:%M") for t in out.ts] == ["09:15", "15:30"]

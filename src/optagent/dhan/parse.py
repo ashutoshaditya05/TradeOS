@@ -108,12 +108,34 @@ def parse_rolling(raw: dict, underlying: str, offset: int, option_type: str) -> 
     }, columns=ROLLING_COLUMNS)
 
 
+SESSION_START = time(9, 15)
+SESSION_END = time(15, 45)  # F&O trades until 15:45 (non-expiring index contracts, from 7 Dec 2026)
+
+
+def _ist_times(df: pd.DataFrame) -> pd.Series:
+    return pd.to_datetime(df["ts"]).dt.tz_convert(IST).dt.time
+
+
 def check_session_times(df: pd.DataFrame) -> None:
+    """Raise if most rows fall outside market hours: the classic sign of epochs read as UTC instead of IST.
+
+    A minority of out-of-hours rows is tolerated (Dhan's 2021 index data carries stray 05:40/19:25 candles);
+    callers drop those with clip_to_session().
+    """
     if df.empty:
         return
-    times = pd.to_datetime(df["ts"]).dt.tz_convert(IST).dt.time
-    if (times < EARLIEST_VALID_TIME).any():
+    times = _ist_times(df)
+    outside = (times < SESSION_START) | (times > SESSION_END)
+    if outside.mean() > 0.5:
         raise TimestampOffsetError(
-            f"{int((times < EARLIEST_VALID_TIME).sum())} rows before 09:00 IST, e.g. "
-            f"{df['ts'].iloc[0]} — timestamps look like UTC, not IST"
+            f"{int(outside.sum())} of {len(df)} rows outside 09:15-15:45 IST, e.g. "
+            f"{df['ts'].iloc[0]} - timestamps look shifted (UTC vs IST)"
         )
+
+
+def clip_to_session(df: pd.DataFrame, start: time = SESSION_START, end: time = SESSION_END) -> pd.DataFrame:
+    """Keep rows whose IST time is within [start, end]."""
+    if df.empty:
+        return df
+    times = _ist_times(df)
+    return df[(times >= start) & (times <= end)].reset_index(drop=True)
