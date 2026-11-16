@@ -23,7 +23,11 @@ class DhanRateLimitError(DhanError):
 
 
 class DhanDataError(DhanError):
-    """Bad parameters or no data for the request."""
+    """No data for the request (e.g. old dates, illiquid contract). Safe to record as 'nothing there'."""
+
+
+class DhanInputError(DhanError):
+    """Dhan rejected our request as malformed. A bug or API change on our side: never treat as 'no data'."""
 
 
 class DhanServerError(DhanError):
@@ -35,7 +39,7 @@ _TRADING_CODES: dict[str, type[DhanError]] = {
     "DH-902": DhanAccessError,
     "DH-903": DhanAccessError,
     "DH-904": DhanRateLimitError,
-    "DH-905": DhanDataError,
+    "DH-905": DhanInputError,
     "DH-906": DhanDataError,
     "DH-907": DhanDataError,
     "DH-908": DhanServerError,
@@ -53,9 +57,9 @@ _DATA_CODES: dict[str, type[DhanError]] = {
     "809": DhanAuthError,
     "810": DhanAuthError,
     "811": DhanDataError,
-    "812": DhanDataError,
-    "813": DhanDataError,
-    "814": DhanDataError,
+    "812": DhanInputError,
+    "813": DhanInputError,
+    "814": DhanInputError,
 }
 
 

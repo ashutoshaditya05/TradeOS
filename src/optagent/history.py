@@ -71,8 +71,13 @@ def backfill_index(name: str, security_id: int, start: date, end: date, client, 
     return rows
 
 
+# Dhan's expired-options endpoint numbers expiries 1 = near, 2 = next, 3 = far (not the
+# annexure's 0/1/2; confirmed by Dhan staff on the madefortrade forum, Nov 2026). 0 is rejected.
+NEAR_EXPIRY_CODE = 1
+
+
 def backfill_rolling(spec: IndexSpec, start: date, end: date, offsets: int, client, store: ParquetStore,
-                     expiry_code: int = 0) -> int:
+                     expiry_code: int = NEAR_EXPIRY_CODE) -> int:
     part = {"idx": spec.name, "flag": spec.expiry_flag, "code": str(expiry_code)}
     chunks = _chunks(start, end, ROLLING_CHUNK_DAYS)
     jobs = [(cs, ce, off, opt) for cs, ce in chunks for off in range(-offsets, offsets + 1) for opt in ("CE", "PE")]

@@ -17,7 +17,7 @@ from dotenv import load_dotenv
 from optagent.config import Settings, load_settings
 from optagent.dhan.auth import Credentials, TokenProvider
 from optagent.dhan.client import DhanClient
-from optagent.dhan.errors import DhanAccessError, DhanAuthError
+from optagent.dhan.errors import DhanAccessError, DhanAuthError, DhanInputError
 from optagent.eod import VIX_NAME, run_eod
 from optagent.health import FeedHealth
 from optagent.history import backfill_index, backfill_rolling
@@ -186,6 +186,10 @@ def main(argv: list[str] | None = None) -> int:
     except DhanAuthError as exc:
         print(f"Dhan login failed: {exc}. Check DHAN_CLIENT_ID / DHAN_PIN / DHAN_TOTP_SECRET in .env",
               file=sys.stderr)
+        return 2
+    except DhanInputError as exc:
+        print(f"Dhan rejected the request {exc}. Nothing was saved for it; re-run once fixed "
+              f"(see logs/ for the exact call).", file=sys.stderr)
         return 2
     except ValueError as exc:
         if "DHAN_" in str(exc):

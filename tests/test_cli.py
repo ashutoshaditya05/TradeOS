@@ -34,3 +34,18 @@ def test_status_on_empty_data_dir(tmp_path, capsys):
     assert main(["--settings", _tmp_settings(tmp_path), "status"]) == 0
     out = capsys.readouterr().out
     assert "snapshots" in out and "rolling_1m" in out
+
+
+def test_input_error_prints_clear_message(tmp_path, capsys, monkeypatch):
+    from optagent import cli
+    from optagent.dhan.errors import DhanInputError
+    from tests.fakes import FakeDhanClient
+
+    fake = FakeDhanClient()
+    fake.fail["rolling_option"] = lambda kw: DhanInputError("bad values", "DH-905")
+    monkeypatch.setattr(cli, "_build_client", lambda s: (None, fake))
+    rc = main(["--settings", _tmp_settings(tmp_path), "backfill", "rolling", "--underlying", "NIFTY",
+               "--start", "2026-01-01", "--end", "2026-01-31"])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "DH-905" in err and "rejected" in err

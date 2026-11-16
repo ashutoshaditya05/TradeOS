@@ -10,6 +10,7 @@ from optagent.dhan.errors import (
     DhanAuthError,
     DhanDataError,
     DhanError,
+    DhanInputError,
     DhanRateLimitError,
     DhanServerError,
     raise_for_dhan_error,
@@ -66,6 +67,7 @@ OK_CANDLES = httpx.Response(200, json={"open": [], "high": [], "low": [], "close
 
 @pytest.mark.parametrize("code,exc", [("DH-901", DhanAuthError), ("DH-902", DhanAccessError),
                                       ("DH-904", DhanRateLimitError), ("DH-907", DhanDataError),
+                                      ("DH-905", DhanInputError),
                                       ("DH-908", DhanServerError)])
 def test_raise_for_error_maps_trading_codes(code, exc):
     with pytest.raises(exc):
@@ -182,3 +184,10 @@ def test_expiry_list_returns_sorted_dates():
     c, _, _, cap = _client([httpx.Response(200, json={"status": "success", "data": ["2026-11-24", "2026-11-17"]})])
     assert c.expiry_list(13, "IDX_I") == [date(2026, 11, 17), date(2026, 11, 24)]
     assert json.loads(cap[0].content) == {"UnderlyingScrip": 13, "UnderlyingSeg": "IDX_I"}
+
+
+def test_input_error_is_not_a_data_error():
+    # DH-905 means OUR request is wrong; it must never be mistaken for "no data"
+    with pytest.raises(DhanInputError) as info:
+        raise_for_dhan_error(400, {"errorCode": "DH-905", "errorMessage": "bad values"})
+    assert not isinstance(info.value, DhanDataError)
