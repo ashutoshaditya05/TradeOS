@@ -1,0 +1,126 @@
+from datetime import date, datetime
+
+import pytest
+
+from optagent.dhan.errors import DhanDataError
+from optagent.dhan.parse import TimestampOffsetError
+from optagent.history import backfill_index, backfill_rolling, strike_label
+from optagent.storage import ParquetStore
+from tests.conftest import IST
+from tests.fakes import FakeDhanClient, make_candles
+
+
+@pytest.mark.parametrize("o,label", [(0, "ATM"), (3, "ATM+3"), (-2, "ATM-2")])
+def test_strike_label(o, label):
+    assert strike_label(o) == label
+
+
+def test_rolling_chunks_are_30_days_non_inclusive(settings, tmp_path):
+    client = FakeDhanClient()
+    backfill_rolling(settings.indices["NIFTY"], date(2026, 1, 1), date(2026, 3, 1), 1, client, ParquetStore(tmp_path))
+    calls = client.calls_of("rolling_option")
+    assert {(kw["start"], kw["end"]) for kw in calls} == {
+        (date(2026, 1, 1), date(2026, 1, 31)), (date(2026, 1, 31), date(2026, 3, 1))}
+    assert len(calls) == 12
+    assert {kw["strike"] for kw in calls} == {"ATM-1", "ATM", "ATM+1"}
+    assert {kw["option_type"] for kw in calls} == {"CE", "PE"}
+    assert all(kw["exchange_segment"] == "NSE_FNO" and kw["expiry_flag"] == "WEEK" and kw["expiry_code"] == 0
+               and kw["underlying_id"] == 13 for kw in calls)
+
+
+def _two_candles(strike, option_type, start, end):
+    times = [datetime(start.year, start.month, start.day, 9, 15, tzinfo=IST),
+             datetime(start.year, start.month, start.day, 9, 16, tzinfo=IST)]
+    side = make_candles(times)
+    side.update({"iv": [14.0, 14.1], "oi": [10, 11], "strike": [25650.0, 25650.0], "spot": [25640.0, 25645.0]})
+    key = "ce" if option_type == "CE" else "pe"
+    return {"data": {"ce": None, "pe": None, key: side}}
+
+
+def test_rolling_writes_rows(settings, tmp_path):
+    client = FakeDhanClient()
+    client.rolling_fn = _two_candles
+    store = ParquetStore(tmp_path)
+    n = backfill_rolling(settings.indices["SENSEX"], date(2026, 1, 1), date(2026, 1, 31), 0, client, store)
+    out = store.read("rolling_1m")
+    assert n == len(out) == 4
+    assert set(out.idx) == {"SENSEX"} and set(out.flag) == {"WEEK"} and set(out.code) == {"0"}
+    assert all(kw["exchange_segment"] == "BSE_FNO" for kw in client.calls_of("rolling_option"))
+
+
+def test_rolling_resume_skips_existing(settings, tmp_path):
+    client = FakeDhanClient()
+    client.rolling_fn = _two_candles
+    store = ParquetStore(tmp_path)
+    backfill_rolling(settings.indices["NIFTY"], date(2026, 1, 1), date(2026, 3, 1), 1, client, store)
+    client.calls.clear()
+    assert backfill_rolling(settings.indices["NIFTY"], date(2026, 1, 1), date(2026, 3, 1), 1, client, store) == 0
+    assert client.calls_of("rolling_option") == []
+
+
+def test_rolling_empty_marks_done(settings, tmp_path):
+    client = FakeDhanClient()  # default: ce and pe are null
+    store = ParquetStore(tmp_path)
+    backfill_rolling(settings.indices["NIFTY"], date(2026, 1, 1), date(2026, 1, 31), 1, client, store)
+    assert store.exists("rolling_1m", {"idx": "NIFTY", "flag": "WEEK", "code": "0"}, "20260101_PE_-1")
+    client.calls.clear()
+    backfill_rolling(settings.indices["NIFTY"], date(2026, 1, 1), date(2026, 1, 31), 1, client, store)
+    assert client.calls_of("rolling_option") == []
+
+
+def test_rolling_data_error_marks_done(settings, tmp_path):
+    client = FakeDhanClient()
+    client.fail["rolling_option"] = lambda kw: DhanDataError("no data", "DH-907")
+    store = ParquetStore(tmp_path)
+    assert backfill_rolling(settings.indices["SENSEX"], date(2021, 1, 1), date(2021, 1, 31), 0, client, store) == 0
+    assert store.exists("rolling_1m", {"idx": "SENSEX", "flag": "WEEK", "code": "0"}, "20210101_CE_+0")
+    client.calls.clear()
+    client.fail.clear()
+    backfill_rolling(settings.indices["SENSEX"], date(2021, 1, 1), date(2021, 1, 31), 0, client, store)
+    assert client.calls_of("rolling_option") == []
+
+
+def _two_days(security_id, start, end, oi):
+    times = [datetime(2026, 11, d, 9, m, tzinfo=IST) for d in (16, 17) for m in (15, 16, 17)]
+    return make_candles(times)
+
+
+def test_index_backfill_splits_by_day(tmp_path):
+    client = FakeDhanClient()
+    client.intraday_fn = _two_days
+    store = ParquetStore(tmp_path)
+    assert backfill_index("NIFTY", 13, date(2026, 11, 16), date(2026, 11, 18), client, store) == 6
+    out = store.read("index_1m")
+    assert set(out.day) == {"2026-11-16", "2026-11-17"} and set(out.idx) == {"NIFTY"}
+    kw = client.calls_of("intraday")[0]
+    assert kw["exchange_segment"] == "IDX_I" and kw["instrument"] == "INDEX" and kw["security_id"] == 13
+    assert kw["start"] == datetime(2026, 11, 16, 9, 15, tzinfo=IST)
+    assert kw["end"] == datetime(2026, 11, 17, 15, 30, tzinfo=IST)
+
+
+def test_index_backfill_skips_complete_chunk(tmp_path):
+    client = FakeDhanClient()
+    client.intraday_fn = _two_days
+    store = ParquetStore(tmp_path)
+    backfill_index("NIFTY", 13, date(2026, 11, 16), date(2026, 11, 18), client, store)
+    client.calls.clear()
+    assert backfill_index("NIFTY", 13, date(2026, 11, 16), date(2026, 11, 18), client, store) == 0
+    assert client.calls_of("intraday") == []
+
+
+def test_index_backfill_chunks_90_days(tmp_path):
+    client = FakeDhanClient()
+    client.intraday_fn = lambda **kw: make_candles([])
+    backfill_index("NIFTY", 13, date(2026, 1, 1), date(2026, 7, 1), client, ParquetStore(tmp_path))
+    starts = [kw["start"].date() for kw in client.calls_of("intraday")]
+    assert starts == [date(2026, 1, 1), date(2026, 4, 1), date(2026, 6, 30)]
+    assert all((kw["end"] - kw["start"]).days < 90 for kw in client.calls_of("intraday"))
+
+
+def test_index_backfill_rejects_utc_offset(tmp_path):
+    client = FakeDhanClient()
+    client.intraday_fn = lambda **kw: make_candles([datetime(2026, 11, 16, 3, 45, tzinfo=IST)])
+    store = ParquetStore(tmp_path)
+    with pytest.raises(TimestampOffsetError):
+        backfill_index("NIFTY", 13, date(2026, 11, 16), date(2026, 11, 17), client, store)
+    assert store.read("index_1m").empty
