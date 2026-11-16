@@ -28,3 +28,10 @@ build-backend = "uv_build"
 dev = [
     "pytest>=9.2.0",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = [
+    # duckdb's own DataFrame conversion uses a pandas-3.1-deprecated keyword
+    "ignore:The inplace keyword in DataFrame.drop is deprecated",
+]
