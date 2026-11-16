@@ -129,3 +129,7 @@ def test_parser_backtest_defaults():
 def test_parser_backtest_model_strategy():
     a = build_parser().parse_args(["backtest", "--strategy", "model", "--model-dir", "x"])
     assert a.strategy == "model" and str(a.model_dir) == "x"
+
+
+def test_parser_train():
+    assert build_parser().parse_args(["train"]).underlying == "NIFTY"

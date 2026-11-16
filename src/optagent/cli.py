@@ -64,6 +64,8 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--retry-empty", action="store_true", help="re-download chunks that were saved empty")
     sub.add_parser("status", help="show feed health and what data is stored")
     sub.add_parser("refresh-instruments", help="download current option lot sizes from Dhan")
+    tr = sub.add_parser("train", help="train the ML model and evaluate it on 2025 (validation) and 2026 (test)")
+    tr.add_argument("--underlying", choices=["NIFTY"], default="NIFTY")
     bd = sub.add_parser("build-dataset", help="build (or extend) the cached ML training rows")
     bd.add_argument("--underlying", choices=["NIFTY"], default="NIFTY")
     bd.add_argument("--start", type=date.fromisoformat, default=None)
@@ -308,6 +310,87 @@ def cmd_build_dataset(s: Settings, underlying: str, start: date | None, end: dat
     return 0
 
 
+def _pick(summary: dict) -> dict:
+    keys = ("net_pnl", "trades", "win_rate", "avg_win", "avg_loss", "max_drawdown", "max_drawdown_pct")
+    out = {k: summary.get(k) for k in keys}
+    out["net_pnl"] = out["net_pnl"] or 0.0
+    out["max_drawdown"] = out["max_drawdown"] or 0.0
+    return out
+
+
+def _average(summaries: list[dict]) -> dict:
+    out = {}
+    for k in ("net_pnl", "trades", "win_rate", "avg_win", "avg_loss", "max_drawdown", "max_drawdown_pct"):
+        vals = [s[k] for s in summaries if s.get(k) is not None]
+        out[k] = sum(vals) / len(vals) if vals else None
+    out["net_pnl"] = out["net_pnl"] or 0.0
+    out["max_drawdown"] = out["max_drawdown"] or 0.0
+    out["trades"] = out["trades"] or 0.0
+    return out
+
+
+def cmd_train(s: Settings, underlying: str) -> int:
+    import lightgbm as lgb
+
+    from optagent.ml.dataset import split_by_time
+    from optagent.ml.features import FEATURE_COLUMNS
+    from optagent.ml.report import RandomStrategy, verdict, write_model_report
+    from optagent.ml.strategy import ModelStrategy
+    from optagent.ml.train import TRAIN_END, VAL_END, train_model
+
+    today = _now(s).date()
+    start = today - timedelta(days=365 * s.backfill_years)
+    lots = load_lot_sizes(s, httpx.Client(timeout=120), today)
+    md = MarketData(ParquetStore(s.data_dir))
+    df = build_dataset(md, underlying, start, today, s, lots[underlying], ml_dir(s) / "dataset")
+    model_dir = ml_dir(s) / "model" / underlying
+    log.info("training on %d rows", len(df))
+    res = train_model(df, s, model_dir)
+    out = s.project_root / "reports" / f"model-{underlying}-{datetime.now():%Y%m%d-%H%M%S}"
+    params = {"underlying": underlying, "capital": f"₹{s.risk.capital:,.0f}", "lot size": lots[underlying],
+              "train": f"{df['day'].min()} .. {TRAIN_END}", "validation": f"{TRAIN_END + timedelta(days=1)} .. {VAL_END}",
+              "test": f"{VAL_END + timedelta(days=1)} .. {today}", "rows": len(df), "cost mode": s.costs.cost_mode}
+    if res["status"] != "ok":
+        write_model_report(out, res, None, {}, [], {}, params)
+        print(verdict(None))
+        print(f"Report: {out}")
+        return 1
+    trading = set(md.trading_days(underlying, start, today + timedelta(days=10)))
+    periods = {"validation": (TRAIN_END + timedelta(days=1), VAL_END + timedelta(days=1)),
+               "test": (VAL_END + timedelta(days=1), today + timedelta(days=1))}
+    runs, monthly, skipped = {}, {}, {}
+    for period, (a, b) in periods.items():
+        model = ModelStrategy.from_dir(model_dir, s, lots[underlying], md, trading)
+        rm = run_backtest(md, model, s, lots, a, b, [underlying])
+        sm = summarize(rm, s.risk.capital)
+        orb = summarize(run_backtest(md, OpeningRangeBreakout(), s, lots, a, b, [underlying]), s.risk.capital)
+        rate = min(1.0, max(sm["trades"], 1) / max(1, len(rm.daily) * 63))
+        rand = [summarize(run_backtest(md, RandomStrategy(rate, seed), s, lots, a, b, [underlying]), s.risk.capital)
+                for seed in (1, 2, 3)]
+        runs[period] = {"model": _pick(sm), "random": _average(rand), "orb": _pick(orb)}
+        log.info("%s: model %s | random %s | orb %s", period, runs[period]["model"]["net_pnl"],
+                 runs[period]["random"]["net_pnl"], runs[period]["orb"]["net_pnl"])
+        if period == "test":
+            monthly, skipped = sm["by_month"], rm.skipped
+    _, _, test_rows = split_by_time(df, TRAIN_END, VAL_END)
+    calibration = []
+    if len(test_rows):
+        booster = lgb.Booster(model_file=str(model_dir / "model.txt"))
+        cal = test_rows.assign(pred=booster.predict(test_rows[FEATURE_COLUMNS]))
+        cal["bucket"] = pd.qcut(cal["pred"], 10, labels=False, duplicates="drop")
+        for b, g in cal.groupby("bucket"):
+            calibration.append({"bucket": int(b) + 1, "pred": float(g["pred"].mean()),
+                                "real": float(g["net_return"].mean()), "rows": int(len(g))})
+    write_model_report(out, res, runs, monthly, calibration, skipped, params)
+    print(verdict(runs))
+    for period in ("validation", "test"):
+        r = runs[period]
+        print(f"{period}: model {r['model']['trades']:.0f} trades, net Rs {r['model']['net_pnl']:,.0f} | "
+              f"random Rs {r['random']['net_pnl']:,.0f} | ORB Rs {r['orb']['net_pnl']:,.0f}")
+    print(f"Report: {out}")
+    return 0
+
+
 def _dataset_summary(data_dir: Path, dataset: str) -> str:
     folder = data_dir / dataset
     if dataset == "rolling_1m":
@@ -347,6 +430,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "backfill":
             return cmd_backfill(s, args.what, args.underlying, args.start, args.end,
                                 args.force, args.allow_empty, args.retry_empty, args.offsets)
+        if args.command == "train":
+            return cmd_train(s, args.underlying)
         if args.command == "build-dataset":
             return cmd_build_dataset(s, args.underlying, args.start, args.end)
         if args.command == "refresh-instruments":
