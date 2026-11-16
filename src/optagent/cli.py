@@ -64,6 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--retry-empty", action="store_true", help="re-download chunks that were saved empty")
     sub.add_parser("status", help="show feed health and what data is stored")
     sub.add_parser("refresh-instruments", help="download current option lot sizes from Dhan")
+    sub.add_parser("scalp-train", help="walk-forward scalp models, thresholds on 2024-25, one honest 2026 test")
     sd = sub.add_parser("scalp-dataset", help="build (or extend) the cached scalp training rows")
     sd.add_argument("--start", type=date.fromisoformat, default=None)
     sd.add_argument("--end", type=date.fromisoformat, default=None)
@@ -296,6 +297,77 @@ def ml_dir(s: Settings) -> Path:
     return s.data_dir / "ml"
 
 
+def _brief(summary: dict) -> dict:
+    return {"trades": summary["trades"], "net": summary.get("net_pnl") or 0.0, "win_rate": summary.get("win_rate"),
+            "avg_win": summary.get("avg_win"), "avg_loss": summary.get("avg_loss"),
+            "max_drawdown": summary.get("max_drawdown")}
+
+
+def _sim_brief(trades: pd.DataFrame) -> dict:
+    net = trades["net"] if len(trades) else pd.Series(dtype=float)
+    return {"trades": int(len(trades)), "net": float(net.sum()), "win_rate": float((net > 0).mean()) if len(net) else None,
+            "avg_win": float(net[net > 0].mean()) if (net > 0).any() else None,
+            "avg_loss": float(net[net < 0].mean()) if (net < 0).any() else None}
+
+
+def cmd_scalp_train(s: Settings) -> int:
+    import json
+
+    from optagent.ml.scalp_dataset import build_scalp_dataset
+    from optagent.ml.scalp_report import ablation, direction_metrics, scalp_verdict, write_scalp_report
+    from optagent.ml.scalp_select import choose_thresholds, gate, momentum_baseline, random_baseline
+    from optagent.ml.scalp_strategy import ScalpStrategy
+    from optagent.ml.walkforward import TEST_START, VALID_START, run_walk_forward
+
+    today = _now(s).date()
+    start = today - timedelta(days=365 * s.backfill_years)
+    lots = load_lot_sizes(s, httpx.Client(timeout=120), today)
+    lot = lots["NIFTY"]
+    md = MarketData(ParquetStore(s.data_dir))
+    df = build_scalp_dataset(md, "NIFTY", start, today, s, lot, ml_dir(s) / "dataset")
+    log.info("scalp dataset: %d rows; running walk-forward", len(df))
+    wf_dir = run_walk_forward(df, ml_dir(s) / "scalp" / "walkforward")
+    preds = pd.read_parquet(wf_dir / "predictions.parquet")
+    preds["ts"] = pd.to_datetime(preds["ts"]).dt.tz_convert("Asia/Kolkata")
+    merged = df.merge(preds, on="ts", how="inner").sort_values("ts", kind="stable").reset_index(drop=True)
+    th = choose_thresholds(df, preds, s, lot)
+    periods = {"validation": (VALID_START, TEST_START), "test": (TEST_START, today + timedelta(days=1))}
+    metrics = []
+    for h in (15, 30):
+        majority = int(df.loc[df["day"] < VALID_START, f"dir_{h}"].mode().iloc[0])
+        for name, (a_day, b_day) in periods.items():
+            part = merged[(merged["day"] >= a_day) & (merged["day"] < b_day)]
+            metrics.append(direction_metrics(part, h, majority).assign(period=name))
+    metrics = pd.concat(metrics, ignore_index=True)
+    models = json.loads((wf_dir / "models.json").read_text())
+    abl = ablation(df, models["direction_30"])
+    out = s.project_root / "reports" / f"scalp-NIFTY-{datetime.now():%Y%m%d-%H%M%S}"
+    params = {"rows": len(df), "lot size": lot, "lots per trade": s.risk.fixed_lots, "stop points": s.risk.stop_points,
+              "lock": f"+{s.risk.lock_points:.0f} at +{s.risk.lock_trigger_points:.0f}, trail {s.risk.trail_points:.0f}",
+              "capital": f"₹{s.risk.capital:,.0f}", "validation": "2024-01..2025-12", "test": f"2026-01..{today}",
+              "direction settings": json.dumps(models["direction_30"].get("num_leaves")), "cost mode": s.costs.cost_mode}
+    results: dict = {"thresholds": th}
+    trades_out = []
+    if th is not None:
+        for name, (a_day, b_day) in periods.items():
+            eng = run_backtest(md, ScalpStrategy(preds, th["a"], th["b"]), s, lots, a_day, b_day, ["NIFTY"])
+            rows_p = merged[(merged["day"] >= a_day) & (merged["day"] < b_day)].reset_index(drop=True)
+            take, _ = gate(rows_p, th["a"], th["b"])
+            rnd = random_baseline(rows_p, float(take.mean()) if len(take) else 0.0, s, lot)
+            mom = _sim_brief(momentum_baseline(rows_p, take, s, lot))
+            orb = summarize(run_backtest(md, OpeningRangeBreakout(), s, lots, a_day, b_day, ["NIFTY"]), s.risk.capital)
+            results[name] = {"model": _brief(summarize(eng, s.risk.capital)), "random": rnd, "momentum": mom,
+                             "orb": _brief(orb)}
+            trades_out.append(eng.trades.assign(period=name))
+            log.info("%s: model %s | random %s | momentum %s | orb %s", name, results[name]["model"]["net"],
+                     rnd["net"], mom["net"], results[name]["orb"]["net"])
+    trades = pd.concat(trades_out, ignore_index=True) if trades_out else pd.DataFrame()
+    write_scalp_report(out, results, trades, metrics, abl, params)
+    print(console_text(scalp_verdict(results)))
+    print(f"Report: {out}")
+    return 0 if th is not None else 1
+
+
 def cmd_scalp_dataset(s: Settings, start: date | None, end: date | None) -> int:
     from optagent.ml.scalp_dataset import build_scalp_dataset
 
@@ -456,6 +528,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "backfill":
             return cmd_backfill(s, args.what, args.underlying, args.start, args.end,
                                 args.force, args.allow_empty, args.retry_empty, args.offsets)
+        if args.command == "scalp-train":
+            return cmd_scalp_train(s)
         if args.command == "scalp-dataset":
             return cmd_scalp_dataset(s, args.start, args.end)
         if args.command == "train":

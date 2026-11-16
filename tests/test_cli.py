@@ -145,3 +145,7 @@ def test_console_text_is_safe_for_windows_console():
 def test_parser_scalp_dataset():
     a = build_parser().parse_args(["scalp-dataset", "--start", "2025-01-01"])
     assert a.command == "scalp-dataset" and a.start.isoformat() == "2025-01-01"
+
+
+def test_parser_scalp_train():
+    assert build_parser().parse_args(["scalp-train"]).command == "scalp-train"

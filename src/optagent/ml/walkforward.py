@@ -60,8 +60,9 @@ def _train_frame(frame: pd.DataFrame, cols: list[str]) -> pd.DataFrame:
 
 
 def walk_forward_direction(df: pd.DataFrame, horizon: int, params: dict, first_month: date, rounds: int = ROUNDS,
-                           step_months: int = 1) -> pd.DataFrame:
+                           step_months: int = 1, features: list[str] | None = None) -> pd.DataFrame:
     label = f"dir_{horizon}"
+    features = features or DIRECTION_FEATURES
     cols = [f"p{horizon}_down", f"p{horizon}_side", f"p{horizon}_up"]
     out = []
     for m in _fold_starts(df["day"], first_month, step_months):
@@ -70,8 +71,8 @@ def walk_forward_direction(df: pd.DataFrame, horizon: int, params: dict, first_m
         test = df[(df["day"] >= m) & (df["day"] < end)]
         if train.empty or test.empty:
             continue
-        model = _fit(params, _train_frame(train, DIRECTION_FEATURES), train[label].astype(int), rounds)
-        p = model.predict(test[DIRECTION_FEATURES])
+        model = _fit(params, _train_frame(train, features), train[label].astype(int), rounds)
+        p = model.predict(test[features])
         part = pd.DataFrame(p, columns=cols)
         part.insert(0, "ts", test["ts"].to_numpy())
         part["fold_month"] = m
