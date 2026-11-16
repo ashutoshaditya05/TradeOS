@@ -37,7 +37,7 @@ def test_eod_fetches_index_and_vix_candles(settings, tmp_path):
     assert {kw["security_id"] for kw in idx_calls} == {13, 21}
     assert all(kw["exchange_segment"] == "IDX_I" for kw in idx_calls)
     assert idx_calls[0]["start"] == datetime(2026, 11, 17, 9, 15, tzinfo=IST)
-    assert idx_calls[0]["end"] == datetime(2026, 11, 17, 15, 30, tzinfo=IST)
+    assert idx_calls[0]["end"] == datetime(2026, 11, 17, 15, 45, tzinfo=IST)
 
 
 def test_eod_option_candles_use_union_of_atm_windows(settings, tmp_path):

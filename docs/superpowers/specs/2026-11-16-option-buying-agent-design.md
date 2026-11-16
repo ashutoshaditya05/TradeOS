@@ -133,7 +133,29 @@ All values live in a config file. The defaults are Claude's calls and can be cha
 6. **Weekly retraining loop** with champion/challenger.
 7. *(Later, separate projects)* Live order placement; option selling agent.
 
-## 13. Success criteria
+## 13. Stage 2 (backtester) decisions, added 2026-11-16
+
+- **Real option prices only.** The backtester runs on real 1-minute option data:
+  - Dhan expired-options history (`rolling_1m`),
+  - the recorder's own end-of-day option candles (`option_1m`).
+
+  Synthetic prices (Black-Scholes from index + VIX) were considered and **rejected**: no IV skew, no IV crush, and no realistic expiry-day behaviour. That is exactly the "backtest that looks good but is fake" anti-goal.
+- **Fallback for history.** If Dhan's expired-options endpoint stays broken (it rejected every request on 2026-11-16), the fallback is the Upstox Plus expired-instruments API. The user has an Upstox account.
+- **Costs and lot sizes as of today, for every date.** Each backtest answers "how would this do if traded now?":
+  - Brokerage is ₹20 per order.
+  - STT is **0.15%** of sell premium (since 2026-04-01).
+  - Exchange charges are 0.03553% (NSE, including IPFT) or 0.0325% (BSE, SENSEX) of premium on both sides.
+  - Stamp duty is 0.003% of buy premium and the SEBI fee is ₹10 per crore.
+  - GST is 18% on brokerage, exchange charges and the SEBI fee.
+  - Slippage is per side.
+  - Lot sizes come from Dhan's current instrument master.
+- **No lookahead.**
+  - A signal at the close of minute *t* fills at the open of minute *t+1*.
+  - Within a minute, the stop is checked before the trailing stop is tightened (worst case).
+  - A gap through the stop fills at the bar's open, not at the stop.
+- **Trailing stop detail.** Once the trade is up by the initial stop distance in ₹, the stop moves to breakeven. After that it trails at peak − initial stop distance, and it never moves down.
+
+## 14. Success criteria
 
 - **Before paper trading starts:** on walk-forward tests and the untouched hold-out period, after all costs, the model beats the baseline, its **average loss is smaller than its average win**, and its max drawdown stays within the daily and per-trade limits.
 - **After about 6 months of paper trading:** net positive P&L after costs, **zero risk-limit breaches**, average loss below average win, and live paper results reasonably close to what the backtest predicted. Only then is real money considered.

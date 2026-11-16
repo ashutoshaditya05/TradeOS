@@ -67,14 +67,17 @@ class FeedHealth:
             log.info("%s feed recovered", underlying)
             self._notify("Data feed recovered", f"{underlying} recovered and is recording again")
 
-    def record_success(self, underlying: str, spot: float) -> None:
+    def record_success(self, underlying: str, spot: float, check_frozen: bool = True) -> None:
         e = self._entry(underlying)
         e["consecutive_failures"] = 0
         e["last_ok"] = self._now().isoformat()
-        e["_same_spot"] = e["_same_spot"] + 1 if e["_last_spot"] == spot else 1
+        if not check_frozen:
+            e["_same_spot"], e["_last_spot"] = 0, None
+        else:
+            e["_same_spot"] = e["_same_spot"] + 1 if e["_last_spot"] == spot else 1
         e["_last_spot"] = spot
         if self._halted is None:
-            if e["_same_spot"] >= self._frozen_after:
+            if check_frozen and e["_same_spot"] >= self._frozen_after:
                 self._transition(underlying, STALE, f"spot frozen at {spot} for {e['_same_spot']} minutes")
             else:
                 self._transition(underlying, OK, "")

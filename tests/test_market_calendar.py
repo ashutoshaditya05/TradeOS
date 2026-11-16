@@ -16,14 +16,14 @@ def test_weekend_and_holiday_not_trading(settings):
 
 def test_snapshot_minutes_span_session(settings):
     m = snapshot_minutes(date(2026, 11, 17), settings)
-    assert len(m) == 376
+    assert len(m) == 391  # F&O trades until 15:45 (NSE, from 7 Dec 2026)
     assert m[0] == datetime(2026, 11, 17, 9, 15, tzinfo=IST)
-    assert m[-1] == datetime(2026, 11, 17, 15, 30, tzinfo=IST)
+    assert m[-1] == datetime(2026, 11, 17, 15, 45, tzinfo=IST)
 
 
 @pytest.mark.parametrize(
     "now,expected",
-    [((9, 0, 0), (9, 15, 5)), ((11, 30, 3), (11, 30, 5)), ((11, 30, 20), (11, 31, 5)), ((15, 31, 0), None)],
+    [((9, 0, 0), (9, 15, 5)), ((11, 30, 3), (11, 30, 5)), ((11, 30, 20), (11, 31, 5)), ((15, 31, 0), (15, 31, 5)), ((15, 46, 0), None)],
 )
 def test_next_snapshot_time(settings, now, expected):
     got = next_snapshot_time(datetime(2026, 11, 17, *now, tzinfo=IST), settings)

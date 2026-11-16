@@ -27,6 +27,7 @@ class Settings:
     timezone: ZoneInfo
     market_open: time
     market_close: time
+    spot_frozen_check_until: time
     snapshot_offset_seconds: int
     snapshot_strikes_each_side: int
     snapshot_expiries: int
@@ -79,6 +80,7 @@ def load_settings(settings_path: Path, holidays_path: Path | None = None) -> Set
         timezone=ZoneInfo(raw["timezone"]),
         market_open=time.fromisoformat(raw["market_open"]),
         market_close=time.fromisoformat(raw["market_close"]),
+        spot_frozen_check_until=time.fromisoformat(raw.get("spot_frozen_check_until", raw["market_close"])),
         snapshot_offset_seconds=int(raw["snapshot_offset_seconds"]),
         snapshot_strikes_each_side=int(raw["snapshot_strikes_each_side"]),
         snapshot_expiries=int(raw["snapshot_expiries"]),

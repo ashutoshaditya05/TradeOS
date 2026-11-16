@@ -26,7 +26,8 @@ def test_load_settings_reads_indices():
     assert s.indices["NIFTY"].name == "NIFTY"
     assert s.indices["BANKNIFTY"].expiry_flag == "MONTH"
     assert s.indices["SENSEX"].fno_seg == "BSE_FNO"
-    assert s.market_open == time(9, 15) and s.market_close == time(15, 30)
+    assert s.market_open == time(9, 15) and s.market_close == time(15, 45)
+    assert s.spot_frozen_check_until == time(15, 15)
     assert s.vix_security_id == 21 and s.data_dir.is_absolute()
     assert s.data_dir == PROJECT / "data"
 

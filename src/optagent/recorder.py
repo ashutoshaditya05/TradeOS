@@ -105,5 +105,6 @@ class Recorder:
             if error is not None:
                 self._health.record_failure(name, error)
             elif spot is not None:
-                self._health.record_success(name, spot)
+                self._health.record_success(
+                    name, spot, check_frozen=minute.time() < self._s.spot_frozen_check_until)
         return written

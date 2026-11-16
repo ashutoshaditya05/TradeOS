@@ -80,3 +80,11 @@ def test_notify_never_raises(monkeypatch):
 
     monkeypatch.setattr(winotify.Notification, "show", boom)
     assert notify("t", "m") is None
+
+
+def test_frozen_check_can_be_skipped(tmp_path):
+    notes = Notes()
+    h = _health(tmp_path, notes)
+    for _ in range(8):
+        h.record_success("NIFTY", 25220.05, check_frozen=False)
+    assert h.state("NIFTY") == "OK" and notes.calls == []

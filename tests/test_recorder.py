@@ -42,12 +42,12 @@ def test_weekend_makes_no_calls(settings, tmp_path):
 
 def test_full_day_one_snapshot_per_minute_per_expiry(settings, tmp_path):
     rec, client, store, health, _ = _setup(settings, tmp_path, datetime(2026, 11, 17, 9, 0, tzinfo=IST))
-    assert rec.run_day() == 376 * 2
+    assert rec.run_day() == 391 * 2
     out = store.read("snapshots", where="idx = 'NIFTY'")
-    assert out.ts.nunique() == 376
+    assert out.ts.nunique() == 391
     assert set(out.expiry.unique()) == {date(2026, 11, 17), date(2026, 11, 24)}
     assert out.ts.min() == datetime(2026, 11, 17, 9, 15, tzinfo=IST)
-    assert out.ts.max() == datetime(2026, 11, 17, 15, 30, tzinfo=IST)
+    assert out.ts.max() == datetime(2026, 11, 17, 15, 45, tzinfo=IST)
     assert out.strike.nunique() == 41  # ATM +/- 20 strikes
     folder = tmp_path / "snapshots" / "idx=NIFTY" / "day=2026-11-17"
     assert [p.name for p in folder.iterdir()] == ["data.parquet"]
@@ -56,7 +56,7 @@ def test_full_day_one_snapshot_per_minute_per_expiry(settings, tmp_path):
 
 def test_late_start_resumes_from_next_minute(settings, tmp_path):
     rec, client, *_ = _setup(settings, tmp_path, datetime(2026, 11, 17, 11, 30, 20, tzinfo=IST))
-    assert rec.run_day() == 240 * 2
+    assert rec.run_day() == 255 * 2
     chains = client.calls_of("option_chain")
     assert _minute(chains[0]) == time(11, 31)
 
@@ -68,9 +68,9 @@ def test_restart_does_not_duplicate(settings, tmp_path):
     for m in range(20, 26):
         for exp in ("20261117", "20261124"):
             store.write(pd.DataFrame({"strike": [1.0]}), "snapshots", part, f"15{m}_{exp}")
-    assert rec.run_day() == (11 - 6) * 2
+    assert rec.run_day() == (26 - 6) * 2
     minutes = {_minute(kw) for kw in client.calls_of("option_chain")}
-    assert minutes == {time(15, m) for m in range(26, 31)}
+    assert minutes == {time(15, m) for m in range(26, 46)}
 
 
 def test_failure_does_not_stop_loop(settings, tmp_path):
@@ -89,7 +89,7 @@ def test_unexpected_exception_does_not_stop_loop(settings, tmp_path):
     rec, client, store, *_ = _setup(settings, tmp_path, datetime(2026, 11, 17, 15, 28, 0, tzinfo=IST))
     client.fail["option_chain"] = lambda kw: KeyError("oc") if _minute(kw) == time(15, 28) else None
     rec.run_day()
-    assert set(store.read("snapshots").ts.dt.time) == {time(15, 29), time(15, 30)}
+    assert set(store.read("snapshots").ts.dt.time) == {time(15, m) for m in range(29, 46)}
 
 
 def test_access_error_halts(settings, tmp_path):
@@ -123,4 +123,13 @@ def test_expiry_list_failure_retried_next_minute(settings, tmp_path):
     client.fail["expiry_list"] = flaky
     rec.run_day()
     assert len(client.calls_of("expiry_list")) == 2
-    assert set(store.read("snapshots").ts.dt.time) == {time(15, 29), time(15, 30)}
+    assert set(store.read("snapshots").ts.dt.time) == {time(15, m) for m in range(29, 46)}
+
+
+def test_frozen_spot_during_closing_auction_is_not_an_alarm(settings, tmp_path):
+    # NSE closing auction: the index value freezes late in the day while options keep trading.
+    rec, client, store, health, _ = _setup(settings, tmp_path, datetime(2026, 11, 17, 15, 5, tzinfo=IST))
+    normal = client.spot_fn
+    client.spot_fn = lambda ts: 25220.05 if ts.time() >= time(15, 12) else normal(ts)
+    rec.run_day()
+    assert health.state("NIFTY") == "OK"
