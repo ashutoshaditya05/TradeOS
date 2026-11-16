@@ -39,18 +39,24 @@ market hours (it shares Dhan's rate limit with the live recorder) unless you add
 `--allow-empty` accepts long runs of empty answers (e.g. SENSEX before 2023); `--retry-empty`
 re-downloads chunks that were saved empty.
 
-### Before the full expired-options (rolling) backfill
+### Expired-options (rolling) history: what we learned (verified live 2026-11-16)
 
-Dhan numbers expiries 1/2/3 for this endpoint (not 0/1/2 as its annexure says). Verify once on one
-month before downloading 5 years:
+- Dhan's docs say 30 days per request with `toDate` excluded. In reality **`toDate` is included and any range
+  longer than 2 days is rejected** (DH-905 "Missing required fields, bad values"). The downloader uses
+  2-day chunks on a fixed calendar grid, so it can be stopped and resumed any day without duplicates.
+- Expiry code **1 = nearest expiry**, 2 = next, 3 = far (0 is rejected). Verified on NIFTY's 3-Nov-2026 expiry:
+  code 1's ATM CE closed at its intrinsic value (₹10.80), code 2's still had ₹150+ of time value.
+- Cost of 5 years: ATM±3 ≈ 11,000 requests per index (~1 hour each); ATM±10 ≈ 33,000 per index. Dhan allows
+  100,000 data requests per day, so run ±10 for one index per evening.
+- SENSEX weekly options restarted in May 2023; start SENSEX there (or pass `--allow-empty`).
+
+Typical commands (evening or holiday):
 
 ```
-uv run optagent backfill rolling --underlying NIFTY --start <a recent month's 1st> --end <next month's 1st>
+uv run optagent backfill index --underlying ALL
+uv run optagent backfill rolling --underlying NIFTY --offsets 3
+uv run optagent backfill rolling --underlying SENSEX --offsets 3 --start 2023-05-15
 ```
-
-On a NIFTY expiry day, the `ATM` CE/PE `close` near 15:29 should collapse to a few rupees (the
-expiring contract). If it is still ₹100+, the expiry code points at the next expiry: stop and fix
-`NEAR_EXPIRY_CODE` in `src/optagent/history.py`.
 
 ## Where the data goes
 
