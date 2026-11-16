@@ -1,0 +1,11 @@
+# secrets
+.env
+.dhan_token.json
+# data and logs
+data/
+logs/
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
