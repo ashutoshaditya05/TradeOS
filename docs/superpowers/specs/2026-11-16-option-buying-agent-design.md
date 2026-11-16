@@ -155,6 +155,27 @@ All values live in a config file. The defaults are Claude's calls and can be cha
   - A gap through the stop fills at the bar's open, not at the stop.
 - **Trailing stop detail.** Once the trade is up by the initial stop distance in ₹, the stop moves to breakeven. After that it trails at peak − initial stop distance, and it never moves down.
 
+### User decisions, 2026-11-16 (after reviewing an outside "NIFTY ML trading system" brief)
+
+**Focus on SENSEX first.** With ₹1,00,000, SENSEX (lot 20) is the most tradable index. The backtester's default underlying and the first ML model are SENSEX. The recorder and history download still cover all three indices.
+
+**Risk settings stay as in Section 7.** That means 2% per trade, 4% per day and 5 trades a day. The brief's 0.25% per trade and 1% per day were rejected: with ₹1 lakh, 0.25% is ₹250, which allows only a ~₹3.85 stop on one NIFTY lot.
+
+**Adopted from the brief:**
+- Stop new entries for the day after **2 losing trades in a row** (`max_consecutive_losses`).
+- **Minimum reward:risk 1.5:1.** A signal that states an expected return is skipped below 1.5× the stop distance. An optional fixed take-profit is available but **off by default**, because the trailing stop is what lets winners run.
+- **5-minute bars** are available to strategies and features, built from the stored 1-minute data.
+- **More report metrics:** profit factor, expectancy, daily Sharpe, and results by month and by volatility regime (India VIX terciles).
+- **Optional historical costs.** STT follows the rate in force on the trade date. Today's costs stay the default because they are higher, so the default is the cautious choice.
+- **Greeks for historical data are calculated** from Dhan's historical IV with Black-Scholes, not stored as if observed. This happens in stage 4.
+- **A direction model is used only as an input feature** to the trade-profitability model (stage 4), never as the decision-maker.
+
+**Rejected:**
+- 8–10 years of history: Dhan gives ~5 years, and older regimes are less relevant.
+- Historical bid/ask: no affordable source has it; slippage stands in for the spread before the recorder started.
+- PostgreSQL, React, Docker and AWS for now: Parquet + DuckDB plus a simple dashboard is enough. A cloud server is reconsidered for live trading because of SEBI's static-IP rule.
+- Previous-day high and low are derived from `index_1m`, so no extra daily-candle download is needed.
+
 ## 14. Success criteria
 
 - **Before paper trading starts:** on walk-forward tests and the untouched hold-out period, after all costs, the model beats the baseline, its **average loss is smaller than its average win**, and its max drawdown stays within the daily and per-trade limits.

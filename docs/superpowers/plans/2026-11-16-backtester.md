@@ -12,7 +12,11 @@
 
 **Tech Stack:** Python 3.12, pandas, the existing `ParquetStore` / `Settings` / `DhanClient` from Plan 1, pytest.
 
-**Spec:** `docs/superpowers/specs/2026-11-16-option-buying-agent-design.md`. Sections 2 (goals 3, 4, 6), 4 (anti-goals), 7 (exit and risk rules), 13 (stage 2 decisions) and 14 (success criteria) apply.
+**Spec:** `docs/superpowers/specs/2026-11-16-option-buying-agent-design.md`. Sections 2 (goals 3, 4, 6), 4 (anti-goals), 7 (exit and risk rules), 13 (stage 2 decisions and the user's decisions of 2026-11-16) and 14 (success criteria) apply.
+
+**Start condition:** build this plan only after the 5-year history download has finished and been checked. The user asked for this explicitly.
+
+**SENSEX first:** the CLI's default underlying is `SENSEX`. Every component still works for any configured index.
 
 ## Global Constraints
 
@@ -35,6 +39,9 @@
   | `no_new_entries_after` | "14:45" |
   | `square_off_at` | "15:15" |
   | `strike_offsets_allowed` | [-1, 0, 1] |
+  | `max_consecutive_losses` | 2 (no new entries for the rest of the day after 2 losing trades in a row) |
+  | `min_reward_risk` | 1.5 (applies only to signals that state `expected_return_pct`) |
+  | `take_profit_pct` | 0 (0 = off; the trailing stop lets winners run) |
 - **Cost values** come from `[costs]`, with exactly these defaults:
 
   | Setting | Default |
@@ -47,6 +54,8 @@
   | `gst_pct` | 18.0 |
   | `slippage_pct` | 0.2 |
   | `slippage_min` | 0.10 |
+  | `cost_mode` | "current" ("historical" makes STT follow the rate in force on the trade date) |
+  | `stt_history` | `[["2023-04-01", 0.0625], ["2024-10-01", 0.1], ["2026-04-01", 0.15]]`, each an effective date and a % of sell premium. **Before coding, check each date and rate against the Finance Act / Budget notices**, and cite the sources in a TOML comment. |
 
   All percentages are written as percent: 0.15 means 0.15%. GST applies to brokerage + exchange charges + SEBI fee, never to STT or stamp duty.
 - **Exchange by underlying:** `fno_seg == "BSE_FNO"` means BSE, everything else is NSE.
@@ -60,6 +69,7 @@
 3. **The signal asks for a strike outside the available data** (for example ATM+1 at the edge of rolling ±10, or a missing PE side). The signal is skipped and counted under `no_contract`, and the engine doesn't crash. (Task 6 `test_signal_without_contract_is_skipped`)
 4. **Position size works out below 1 lot** (an expensive BANKNIFTY premium with small capital). The signal is skipped and counted under `size_below_one_lot`. (Task 3 `test_size_below_one_lot_is_zero`, Task 6 `test_skipped_reasons_counted`)
 5. **The signal fires on the last allowed minute (14:45), or the bar after it is missing.** Nothing fills after the cut-off, and a pending entry whose next bar is missing is dropped. (Task 6 `test_no_fill_after_cutoff_or_missing_next_bar`)
+6. **Two losing trades in a row.** No new entries for the rest of the day; later signals are counted under `loss_streak`, and the streak resets the next day. (Task 6 `test_two_losses_in_a_row_stop_the_day`)
 
 ---
 
@@ -89,8 +99,8 @@ tests/test_strategy.py, test_engine.py, test_report.py
 
 **Interfaces:**
 - Produces:
-  - `RiskConfig`, a frozen dataclass with fields `capital: float`, `stop_loss_pct: float`, `max_risk_per_trade_pct: float`, `max_daily_loss_pct: float`, `max_trades_per_day: int`, `holding_minutes: int`, `no_new_entries_after: time`, `square_off_at: time`, `strike_offsets_allowed: tuple[int, ...]`.
-  - `CostConfig`, a frozen dataclass with fields `brokerage_per_order: float`, `stt_sell_pct: float`, `exchange_txn_pct: dict[str, float]`, `sebi_fee_pct: float`, `stamp_duty_buy_pct: float`, `gst_pct: float`, `slippage_pct: float`, `slippage_min: float`.
+  - `RiskConfig`, a frozen dataclass with fields `capital: float`, `stop_loss_pct: float`, `max_risk_per_trade_pct: float`, `max_daily_loss_pct: float`, `max_trades_per_day: int`, `holding_minutes: int`, `no_new_entries_after: time`, `square_off_at: time`, `strike_offsets_allowed: tuple[int, ...]`, `max_consecutive_losses: int`, `min_reward_risk: float`, `take_profit_pct: float`.
+  - `CostConfig`, a frozen dataclass with fields `brokerage_per_order: float`, `stt_sell_pct: float`, `exchange_txn_pct: dict[str, float]`, `sebi_fee_pct: float`, `stamp_duty_buy_pct: float`, `gst_pct: float`, `slippage_pct: float`, `slippage_min: float`, `cost_mode: str`, `stt_history: tuple[tuple[date, float], ...]` (sorted by date). `cost_mode` must be `"current"` or `"historical"`, otherwise `ValueError`.
   - New `Settings` fields `risk: RiskConfig` and `costs: CostConfig`.
   - `exchange_of(spec: IndexSpec) -> str`, which returns `"BSE"` when `fno_seg == "BSE_FNO"`, otherwise `"NSE"`.
 
@@ -103,11 +113,13 @@ def test_risk_defaults(settings):
     assert r.max_daily_loss_pct == 4 and r.max_trades_per_day == 5 and r.holding_minutes == 30
     assert r.no_new_entries_after == time(14, 45) and r.square_off_at == time(15, 15)
     assert r.strike_offsets_allowed == (-1, 0, 1)
+    assert r.max_consecutive_losses == 2 and r.min_reward_risk == 1.5 and r.take_profit_pct == 0
 
 def test_cost_defaults(settings):
     c = settings.costs
     assert c.stt_sell_pct == 0.15 and c.exchange_txn_pct == {"NSE": 0.03553, "BSE": 0.0325}
     assert c.gst_pct == 18.0 and c.brokerage_per_order == 20.0
+    assert c.cost_mode == "current" and c.stt_history[-1] == (date(2026, 4, 1), 0.15)
 
 def test_exchange_of(settings):
     assert exchange_of(settings.indices["SENSEX"]) == "BSE" and exchange_of(settings.indices["NIFTY"]) == "NSE"
@@ -168,7 +180,8 @@ def test_load_lot_sizes_refreshes_stale_cache(tmp_path, settings):  # 8 days old
 **Interfaces:**
 - Produces:
   - `Costs`, a frozen dataclass with fields `brokerage, stt, exchange_txn, sebi, stamp, gst, total: float`.
-  - `trade_costs(cfg: CostConfig, exchange: str, entry_price: float, exit_price: float, qty: int) -> Costs` for one buy plus one sell order. Where buy = entry × qty and sell = exit × qty:
+  - `stt_rate(cfg: CostConfig, on: date | None) -> float` returns `cfg.stt_sell_pct` when `cost_mode == "current"` or `on` is None. Otherwise it returns the `stt_history` rate whose effective date is the latest one ≤ `on`.
+  - `trade_costs(cfg: CostConfig, exchange: str, entry_price: float, exit_price: float, qty: int, on: date | None = None) -> Costs` for one buy plus one sell order, with STT at `stt_rate(cfg, on)`. Where buy = entry × qty and sell = exit × qty:
 
     | Component | Formula |
     |---|---|
@@ -198,6 +211,12 @@ def test_slippage_min_and_pct(settings):
     assert apply_slippage(settings.costs, 20.0, "BUY") == pytest.approx(20.10)   # min 0.10 wins
     assert apply_slippage(settings.costs, 200.0, "SELL") == pytest.approx(199.60)  # 0.2% wins
 
+def test_stt_rate_current_vs_historical(settings):
+    hist = replace(settings.costs, cost_mode="historical")
+    assert stt_rate(settings.costs, date(2024, 1, 2)) == 0.15            # current mode ignores the date
+    assert stt_rate(hist, date(2024, 1, 2)) == 0.0625 and stt_rate(hist, date(2025, 1, 2)) == 0.1
+    assert stt_rate(hist, date(2026, 4, 1)) == 0.15
+
 def test_size_position(settings):
     assert size_position(100000, 100.0, 65, settings.risk) == 1     # risk 2000 / (25*65=1625)
 
@@ -219,7 +238,7 @@ def test_size_below_one_lot_is_zero(settings):
 **Interfaces:**
 - Consumes: `RiskConfig`, `CostConfig`, `apply_slippage`
 - Produces:
-  - `Exit(ts: datetime, price: float, reason: str)`. `reason` is one of `STOP`, `TRAIL`, `TIME`, `SQUARE_OFF`, `SQUARE_OFF_STALE`, `DAILY_LOSS`. `price` already includes sell slippage.
+  - `Exit(ts: datetime, price: float, reason: str)`. `reason` is one of `STOP`, `TRAIL`, `TARGET`, `TIME`, `SQUARE_OFF`, `SQUARE_OFF_STALE`, `DAILY_LOSS`. `price` already includes sell slippage.
   - `PositionManager(entry_ts: datetime, entry_price: float, risk: RiskConfig, costs: CostConfig)`:
     - `entry_price` is the filled price, including buy slippage.
     - `.stop` starts at `entry × (1 − stop%)`.
@@ -229,8 +248,9 @@ def test_size_below_one_lot_is_zero(settings):
     1. If `ts.time() >= square_off_at`, exit `SQUARE_OFF` at `o`.
     2. If `o <= stop`, exit at `o` (a gap). Else if `l <= stop`, exit at `stop`. The reason is `STOP` while the stop is below entry, otherwise `TRAIL`.
     3. Update `peak = max(peak, h)`. If `peak >= entry + d`, where `d = entry × stop%`, set `stop = max(stop, entry, peak − d)`. The new stop applies from the **next** bar.
-    4. If minutes since entry ≥ `holding_minutes`, exit `TIME` at `c`.
-    5. Set `last_close = c` and return None.
+    4. If `take_profit_pct > 0` and `h >= entry × (1 + take_profit_pct/100)`, exit `TARGET` at that price (checked after the stop, so the worst case comes first).
+    5. If minutes since entry ≥ `holding_minutes`, exit `TIME` at `c`.
+    6. Set `last_close = c` and return None.
   - `force_exit(ts: datetime, price: float, reason: str) -> Exit` applies sell slippage.
 
 - [ ] **Step 1: Write the failing tests.** Entry 100 at 10:00, with default risk. Prices in the assertions are shown before slippage; the tests compare against `apply_slippage(..., "SELL")`.
@@ -243,6 +263,8 @@ def test_trail_never_moves_down():               # h=140 (stop 115), then h=130 
 def test_same_bar_high_does_not_tighten_stop():  # one bar h=130 l=90: no exit on that bar (stop still 75)
 def test_time_exit_after_holding_minutes():      # flat bars; 10:30 bar -> TIME at its close
 def test_square_off_at_1515():                   # bar 15:15 -> SQUARE_OFF at its open
+def test_take_profit_off_by_default():           # h=200 -> no TARGET exit (trail handles it)
+def test_take_profit_when_enabled():             # take_profit_pct=50, bar h=151 l=120 -> TARGET at 150
 ```
 
 - [ ] **Step 2: Run them to check they fail.** Expected: FAIL.
@@ -262,7 +284,7 @@ def test_square_off_at_1515():                   # bar 15:15 -> SQUARE_OFF at it
   - `CONTRACT_COLUMNS = ["ts", "strike", "option_type", "open", "high", "low", "close", "volume", "oi"]`.
   - `MarketData(store: ParquetStore)`:
     - **Caching:** loads and caches per `(dataset, underlying, calendar month)`. Use one `store.read` per month with a `ts` range filter written with explicit `+05:30` offsets, never `CAST(ts AS DATE)`.
-    - `index_bars(underlying: str, day: date) -> DataFrame` returns `CANDLE_COLUMNS`, sorted by ts.
+    - `index_bars(underlying: str, day: date, minutes: int = 1) -> DataFrame` returns `CANDLE_COLUMNS`, sorted by ts. With `minutes=5`, 1-minute bars are resampled to 5-minute bars labelled by their **start** (09:15, 09:20, …): first open, max high, min low, last close, sum volume. A 5-minute bar is only usable by a strategy at minute *t* if its last minute is ≤ *t*; this is enforced in `MinuteContext`.
     - `contract_bars(underlying: str, day: date) -> DataFrame` returns `CONTRACT_COLUMNS` for the **nearest expiry ≥ day**:
       - If `option_1m` has rows for that day, use them, keeping the smallest `expiry ≥ day`.
       - Otherwise use `rolling_1m` rows for that day, with code `"1"` and the index's flag. Each row already carries its absolute `strike`, so map (ts, offset, option_type) to (ts, strike, option_type).
@@ -278,6 +300,7 @@ def test_contract_bars_from_rolling_maps_offsets_to_strikes(tmp_path):
     # rolling rows: offset 0 strike 25650, offset +1 strike 25700 at 09:15 -> 2 CE rows with those strikes
 def test_contract_bars_prefers_option_1m_over_rolling(tmp_path):
 def test_index_bars_sorted_and_ist(tmp_path):
+def test_index_bars_5_minute_resample(tmp_path):  # 09:15..09:24 1-min -> two bars 09:15, 09:20 with correct OHLC
 def test_trading_days_requires_both(tmp_path):    # index only on day A, both on day B -> [B]
 ```
 
@@ -296,11 +319,12 @@ def test_trading_days_requires_both(tmp_path):    # index only on day A, both on
 - Consumes: Tasks 1–5
 - Produces:
   - **Strategy types:**
-    - `Signal(option_type: str, offset: int, reason: str, score: float = 1.0)`, a frozen dataclass.
+    - `Signal(option_type: str, offset: int, reason: str, score: float = 1.0, expected_return_pct: float | None = None)`, a frozen dataclass.
     - `MinuteContext(underlying: str, ts: datetime, index_bars: DataFrame, chain: DataFrame)`:
       - `index_bars` holds today's index bars up to and **including** `ts`.
       - `chain` is `contract_bars` rows at exactly `ts`.
       - It has a `spot` property (the close of the last index bar) and an `atm_strike` property (the chain strike closest to spot, or None).
+      - `bars(minutes: int) -> DataFrame` returns today's index bars at that resolution, keeping only **completed** bars, i.e. those whose last minute is ≤ `ts`.
     - `Strategy`, a Protocol with `name: str` and `signal(ctx: MinuteContext) -> Signal | None`.
   - **Baseline:** `OpeningRangeBreakout(range_minutes: int = 15)`, with `name = "orb"`:
     - The opening range is the high and low of the first `range_minutes` bars (09:15–09:29).
@@ -310,7 +334,7 @@ def test_trading_days_requires_both(tmp_path):    # index only on day A, both on
   - **Result:** `BacktestResult(trades: DataFrame, daily: DataFrame, skipped: dict[str, int])`:
     - `trades` columns: `underlying, signal_ts, entry_ts, exit_ts, strike, option_type, lots, qty, entry_price, exit_price, gross_pnl, costs, net_pnl, exit_reason, signal_reason`.
     - `daily` columns: `day, start_equity, net_pnl, trades, halted`.
-    - `skipped` keys: `size_below_one_lot`, `no_contract`, `max_trades`, `after_cutoff`, `position_open`, `missing_next_bar`, `daily_halt`.
+    - `skipped` keys: `size_below_one_lot`, `no_contract`, `max_trades`, `after_cutoff`, `position_open`, `missing_next_bar`, `daily_halt`, `loss_streak`, `reward_risk`.
   - **Engine loop** for each day in the union of `trading_days`, and each minute in the union of bar timestamps:
     1. Fill entries pending from the previous minute at this bar's open, plus buy slippage. A missing bar means `missing_next_bar`, and the entry is dropped. Sizing uses `size_position(start_equity, filled_price, lot)`, and 0 means `size_below_one_lot`. A filled entry counts toward `max_trades_per_day`.
     2. Run `on_bar` for every open position whose contract has a bar at `ts`. A position without a bar keeps its `last_close`. At or after `square_off_at`, a position with no bar is closed with `force_exit(ts, last_close, "SQUARE_OFF_STALE")`.
@@ -319,7 +343,9 @@ def test_trading_days_requires_both(tmp_path):    # index only on day A, both on
        - set `halted` for the rest of the day,
        - count later signals as `daily_halt`.
     4. If `ts.time() < no_new_entries_after` (otherwise count `after_cutoff`), and there is no open or pending position on that underlying (otherwise count `position_open`), and fewer than `max_trades_per_day` trades were filled today (otherwise count `max_trades`), then call `strategy.signal(ctx)`. Resolve `atm_strike + offset × strike_step`, where the step is the gap between adjacent chain strikes. If that contract isn't in the chain at `ts`, count `no_contract`; otherwise queue the entry for the next minute.
-    5. Net P&L = `(exit − entry) × qty − trade_costs(...).total`. Equity carries over to the next day.
+    5. Net P&L = `(exit − entry) × qty − trade_costs(..., on=day).total`. Equity carries over to the next day.
+    6. **Loss streak.** After each closed trade, update today's consecutive-loss count (net P&L < 0 adds one, otherwise it resets). At `max_consecutive_losses`, stop new entries for the day, counting later signals as `loss_streak`. Open positions keep their normal exits.
+    7. **Reward:risk filter.** A signal with `expected_return_pct` below `min_reward_risk × stop_loss_pct` is skipped as `reward_risk`. Signals without it (such as the ORB baseline) are not filtered.
 
 - [ ] **Step 1: Write the failing tests.** Build tiny synthetic **fixture** bars in-memory with a `FakeMarketData` that has the same methods; these are test fixtures, not a pricing model.
 
@@ -335,6 +361,9 @@ def test_signal_without_contract_is_skipped():     # PE side missing -> skipped[
 def test_skipped_reasons_counted():                # BANKNIFTY premium 400, lot 30, capital 1L -> size_below_one_lot
 def test_no_fill_after_cutoff_or_missing_next_bar():
 def test_equity_compounds_across_days():           # day 2 start_equity == capital + day 1 net
+def test_two_losses_in_a_row_stop_the_day():       # 2 losing trades -> 3rd signal skipped as loss_streak; next day trades
+def test_reward_risk_filter():                     # expected_return_pct=30 with stop 25 -> skipped (needs 37.5)
+def test_orb_uses_only_completed_5min_bars():
 ```
 
 - [ ] **Step 2: Run them to check they fail.** Expected: FAIL.
@@ -354,12 +383,14 @@ def test_equity_compounds_across_days():           # day 2 start_equity == capit
   - `summarize(result: BacktestResult, capital: float) -> dict` with these keys:
     - `trades`, `win_rate`, `avg_win`, `avg_loss`, `payoff_ratio` (avg_win / |avg_loss|, or None when there are no losses), `net_pnl`, `gross_pnl`, `total_costs`, `return_pct`
     - `max_drawdown`, `max_drawdown_pct` (on end-of-day equity), `largest_loss`
+    - `profit_factor` (gross wins ÷ |gross losses| after costs, or None when there are no losses), `expectancy` (average net P&L per trade), `sharpe_daily` (mean ÷ std of daily net returns × √252, or None with fewer than 2 days)
+    - `by_regime: dict` groups trades by the day's India VIX level at 09:15, split into terciles (low/mid/high) over the tested range, using `index_1m` idx `INDIAVIX`. Regime is "unknown" when VIX is missing.
     - `exit_reasons: dict`, `by_underlying: dict`, `by_month: dict`, `skipped: dict`
     - Zero trades give `trades == 0` with the other numbers None, not a crash.
   - `write_report(result: BacktestResult, summary: dict, out_dir: Path) -> Path` writes `trades.csv`, `daily.csv` and `summary.md`. In `summary.md`, the first table is **Avg win vs Avg loss**, then net P&L after costs, then the rest, and the run parameters go at the bottom.
   - **CLI:**
     - `optagent refresh-instruments` prints the lot sizes.
-    - `optagent backtest [--strategy orb] [--underlying NIFTY|BANKNIFTY|SENSEX|ALL] [--start] [--end] [--capital]`:
+    - `optagent backtest [--strategy orb] [--underlying SENSEX|NIFTY|BANKNIFTY|ALL] [--start] [--end] [--capital] [--cost-mode current|historical]` (default underlying **SENSEX**):
       - writes to `reports/backtest-<strategy>-<YYYYmmdd-HHMMSS>/` and prints the summary;
       - when there are no trading days with option data, prints `No option data for this range yet` and exits 1;
       - `--capital` overrides `risk.capital`.
@@ -371,6 +402,8 @@ def test_equity_compounds_across_days():           # day 2 start_equity == capit
 def test_summarize_core_metrics():   # 3 trades: +300, +100, -200 -> win_rate 2/3, avg_win 200, avg_loss -200, payoff 1.0
 def test_summarize_zero_trades():    # trades == 0, avg_win is None
 def test_max_drawdown_on_daily_equity():  # equity 100k -> 103k -> 99k -> 101k -> dd 4000, 3.88%
+def test_profit_factor_expectancy_sharpe():  # trades +300,+100,-200 -> PF 2.0, expectancy 66.67
+def test_by_regime_uses_vix_terciles():
 def test_write_report_files(tmp_path):    # summary.md first table header contains "Avg win" and "Avg loss"
 def test_cli_backtest_no_data(tmp_path, capsys, monkeypatch):  # empty data dir -> rc 1, message printed
 ```
