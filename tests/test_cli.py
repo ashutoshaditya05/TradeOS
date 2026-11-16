@@ -124,3 +124,8 @@ def test_cli_backtest_no_data(tmp_path, capsys):
 def test_parser_backtest_defaults():
     a = build_parser().parse_args(["backtest"])
     assert a.strategy == "orb" and a.underlying == "NIFTY" and a.capital is None and a.cost_mode is None
+
+
+def test_parser_backtest_model_strategy():
+    a = build_parser().parse_args(["backtest", "--strategy", "model", "--model-dir", "x"])
+    assert a.strategy == "model" and str(a.model_dir) == "x"

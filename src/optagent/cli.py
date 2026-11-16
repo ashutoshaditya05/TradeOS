@@ -69,7 +69,8 @@ def build_parser() -> argparse.ArgumentParser:
     bd.add_argument("--start", type=date.fromisoformat, default=None)
     bd.add_argument("--end", type=date.fromisoformat, default=None)
     bt = sub.add_parser("backtest", help="replay history with a strategy and the fixed risk rules")
-    bt.add_argument("--strategy", choices=["orb"], default="orb")
+    bt.add_argument("--strategy", choices=["orb", "model"], default="orb")
+    bt.add_argument("--model-dir", type=Path, default=None, help="trained model folder (default data/ml/model/<index>)")
     bt.add_argument("--underlying", choices=["NIFTY", "SENSEX", "BANKNIFTY", "ALL"], default="NIFTY")
     bt.add_argument("--start", type=date.fromisoformat, default=None)
     bt.add_argument("--end", type=date.fromisoformat, default=None)
@@ -225,8 +226,19 @@ def cmd_refresh_instruments(s: Settings) -> int:
     return 0
 
 
+def make_strategy(s: Settings, name: str, underlying: str, md: MarketData, lots: dict[str, int], start: date,
+                  end: date, model_dir: Path | None = None):
+    if name != "model":
+        return STRATEGIES[name]()
+    from optagent.ml.strategy import ModelStrategy
+
+    folder = model_dir or ml_dir(s) / "model" / underlying
+    trading = set(md.trading_days(underlying, start - timedelta(days=10), end + timedelta(days=10)))
+    return ModelStrategy.from_dir(folder, s, lots[underlying], md, trading)
+
+
 def cmd_backtest(s: Settings, strategy_name: str, underlying: str, start: date | None, end: date | None,
-                 capital: float | None, cost_mode: str | None) -> int:
+                 capital: float | None, cost_mode: str | None, model_dir: Path | None = None) -> int:
     today = _now(s).date()
     end = end or today
     start = start or end - timedelta(days=365 * s.backfill_years)
@@ -240,7 +252,11 @@ def cmd_backtest(s: Settings, strategy_name: str, underlying: str, start: date |
         print(f"No option data for this range yet ({start}..{end}, {', '.join(underlyings)}).")
         return 1
     lots = load_lot_sizes(s, httpx.Client(timeout=120), today)
-    result = run_backtest(md, STRATEGIES[strategy_name](), s, lots, start, end, underlyings)
+    if strategy_name == "model" and len(underlyings) != 1:
+        print("The model strategy runs on one index at a time (use --underlying NIFTY).", file=sys.stderr)
+        return 2
+    strategy = make_strategy(s, strategy_name, underlyings[0], md, lots, start, end, model_dir)
+    result = run_backtest(md, strategy, s, lots, start, end, underlyings)
     vix_open = {}
     for d in result.daily["day"]:
         vix = md.index_bars("INDIAVIX", d)
@@ -337,7 +353,7 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_refresh_instruments(s)
         if args.command == "backtest":
             return cmd_backtest(s, args.strategy, args.underlying, args.start, args.end, args.capital,
-                                args.cost_mode)
+                                args.cost_mode, args.model_dir)
         return cmd_status(s)
     except DhanAccessError as exc:
         print(f"Data API not subscribed on this Dhan account (or segment not active): {exc}", file=sys.stderr)
