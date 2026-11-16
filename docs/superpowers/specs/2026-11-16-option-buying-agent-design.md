@@ -180,6 +180,13 @@ All values live in a config file. The defaults are Claude's calls and can be cha
 - PostgreSQL, React, Docker and AWS for now: Parquet + DuckDB plus a simple dashboard is enough. A cloud server is reconsidered for live trading because of SEBI's static-IP rule.
 - Previous-day high and low are derived from `index_1m`, so no extra daily-candle download is needed.
 
+### Decisions of 2026-11-16 (evening)
+
+- **Capital ₹2,00,000** (was ₹1,00,000). Risk percentages unchanged.
+- **The tradebook analyser (stage 3) is dropped.** The model must not learn from the user's own trades; it learns from market data only. Goal 10 (personalisation from a tradebook) is cancelled.
+- **No more hand-written strategies are tested.** The opening-range breakout ran once as a yardstick (NIFTY, ₹1 lakh: net -₹55,666; ₹2 lakh: net -₹135,804). The ML model is the strategy from here on, evaluated through the same engine, and it has to beat that baseline and a random-entry baseline on data it never saw.
+- Stage numbers are now: 1 data, 2 backtester, 3 ML model, 4 paper trading and dashboard, 5 weekly retraining.
+
 ## 14. Success criteria
 
 - **Before paper trading starts:** on walk-forward tests and the untouched hold-out period, after all costs, the model beats the baseline, its **average loss is smaller than its average win**, and its max drawdown stays within the daily and per-trade limits.
