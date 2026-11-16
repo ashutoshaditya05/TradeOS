@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import pandas as pd
 
@@ -34,10 +34,10 @@ def _session(day: date, s: Settings) -> tuple[datetime, datetime]:
             datetime.combine(day, s.market_close, tzinfo=s.timezone))
 
 
-def _index_candles(day: date, s: Settings, client, store: ParquetStore) -> int:
+def _index_candles(day: date, s: Settings, client, store: ParquetStore) -> tuple[int, int]:
     start, end = _session(day, s)
     targets = [(name, spec.security_id) for name, spec in s.indices.items()] + [(VIX_NAME, s.vix_security_id)]
-    rows = 0
+    rows = failures = 0
     for name, security_id in targets:
         try:
             df = parse_candles(client.intraday(security_id, "IDX_I", "INDEX", start, end, 1))
@@ -45,16 +45,17 @@ def _index_candles(day: date, s: Settings, client, store: ParquetStore) -> int:
             raise
         except DhanError as exc:
             log.warning("%s index candles for %s failed: %s", name, day, exc)
+            failures += 1
             continue
         check_session_times(df)
         store.write(df, "index_1m", {"idx": name, "day": day.isoformat()}, "data", overwrite=True)
         rows += len(df)
-    return rows
+    return rows, failures
 
 
-def _option_candles(day: date, s: Settings, client, store: ParquetStore) -> int:
+def _option_candles(day: date, s: Settings, client, store: ParquetStore) -> tuple[int, int]:
     start, end = _session(day, s)
-    rows = 0
+    rows = failures = 0
     for name, spec in s.indices.items():
         snaps = store.read("snapshots", where=f"idx = '{name}' AND day = '{day.isoformat()}'")
         if snaps.empty:
@@ -73,6 +74,7 @@ def _option_candles(day: date, s: Settings, client, store: ParquetStore) -> int:
                     raise
                 except DhanError as exc:
                     log.warning("%s %s %s %s candles failed: %s", name, expiry, c.strike, c.option_type, exc)
+                    failures += 1
                     continue
                 if df.empty:
                     continue
@@ -84,13 +86,34 @@ def _option_candles(day: date, s: Settings, client, store: ParquetStore) -> int:
             out = pd.concat(frames, ignore_index=True)
             store.write(out, "option_1m", {"idx": name, "day": day.isoformat()}, "data", overwrite=True)
             rows += len(out)
-    return rows
+    return rows, failures
 
 
 def run_eod(day: date, settings: Settings, client, store: ParquetStore) -> dict[str, int]:
-    result = {
-        "index_1m": _index_candles(day, settings, client, store),
-        "option_1m": _option_candles(day, settings, client, store),
-    }
+    index_rows, index_failures = _index_candles(day, settings, client, store)
+    option_rows, option_failures = _option_candles(day, settings, client, store)
+    result = {"index_1m": index_rows, "option_1m": option_rows, "failures": index_failures + option_failures}
     log.info("end-of-day %s: %s", day, result)
     return result
+
+
+def eod_done(day: date, settings: Settings, store: ParquetStore) -> bool:
+    """Option candles exist for every index that has snapshots that day."""
+    recorded = [n for n in settings.indices if store.has_partition("snapshots", {"idx": n, "day": day.isoformat()})]
+    return all(store.exists("option_1m", {"idx": n, "day": day.isoformat()}, "data") for n in recorded)
+
+
+def catch_up_eod(settings: Settings, client, store: ParquetStore, today: date,
+                 lookback_days: int = 7) -> list[tuple[date, dict[str, int]]]:
+    """Run end-of-day for recent days that have snapshots but no option candles (e.g. PC was off at close).
+
+    Contracts that expired since then can no longer be fetched; those show up as failures.
+    """
+    done = []
+    for back in range(lookback_days, 0, -1):
+        d = today - timedelta(days=back)
+        has_snaps = any(store.has_partition("snapshots", {"idx": n, "day": d.isoformat()}) for n in settings.indices)
+        if has_snaps and not eod_done(d, settings, store):
+            log.warning("catching up end-of-day candles for %s", d)
+            done.append((d, run_eod(d, settings, client, store)))
+    return done

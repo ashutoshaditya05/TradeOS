@@ -19,20 +19,38 @@ using the Dhan API. Design: `docs/superpowers/specs/2026-11-16-option-buying-age
    ```
    powershell -ExecutionPolicy Bypass -File scripts\install_task.ps1
    ```
-   **Keep the PC on, awake and logged in during market hours (09:00–15:40).**
+   The task re-checks every 10 minutes until 15:45 (so a crash or reboot loses at most ~10 minutes)
+   and also runs at logon (to fetch a missed day's candles). **Keep the PC on and logged in during
+   market hours (09:00–15:50)**; the recorder keeps it awake while it runs.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `uv run optagent login` | Logs in (TOTP), checks the Data API subscription |
-| `uv run optagent record` | Records the option chain every minute until 15:30, then saves the day's 1-minute candles |
+| `uv run optagent record` | Records the option chain every minute until 15:45, then saves the day's 1-minute candles and catches up any missed day from the last week. If it was stopped today (e.g. login rejected) it will not retry by itself; fix the cause and add `--force` |
 | `uv run optagent eod --date 2026-11-17` | Saves 1-minute candles (index, VIX, recorded options) for a day |
 | `uv run optagent backfill index --underlying ALL` | Downloads ~5 years of index + India VIX 1-minute candles |
 | `uv run optagent backfill rolling --underlying ALL` | Downloads ~5 years of expired-option 1-minute data (ATM±10, CE+PE). ~7,700 calls; safe to stop and re-run, it resumes |
 | `uv run optagent status` | Feed health and what is stored |
 
-Backfill accepts `--start YYYY-MM-DD --end YYYY-MM-DD` (end not included).
+Backfill accepts `--start YYYY-MM-DD --end YYYY-MM-DD` (end not included). It refuses to run during
+market hours (it shares Dhan's rate limit with the live recorder) unless you add `--force`.
+`--allow-empty` accepts long runs of empty answers (e.g. SENSEX before 2023); `--retry-empty`
+re-downloads chunks that were saved empty.
+
+### Before the full expired-options (rolling) backfill
+
+Dhan numbers expiries 1/2/3 for this endpoint (not 0/1/2 as its annexure says). Verify once on one
+month before downloading 5 years:
+
+```
+uv run optagent backfill rolling --underlying NIFTY --start <a recent month's 1st> --end <next month's 1st>
+```
+
+On a NIFTY expiry day, the `ATM` CE/PE `close` near 15:29 should collapse to a few rupees (the
+expiring contract). If it is still ₹100+, the expiry code points at the next expiry: stop and fix
+`NEAR_EXPIRY_CODE` in `src/optagent/history.py`.
 
 ## Where the data goes
 

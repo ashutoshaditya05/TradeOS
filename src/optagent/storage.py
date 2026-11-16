@@ -56,6 +56,21 @@ class ParquetStore:
             return True
         return name in self._merged_names(self._folder(dataset, partition))
 
+    def has_partition(self, dataset: str, partition: dict[str, str]) -> bool:
+        folder = self._folder(dataset, partition)
+        return folder.is_dir() and any(folder.glob("*.parquet"))
+
+    def row_count(self, dataset: str, partition: dict[str, str], name: str) -> int:
+        return pq.read_metadata(self._path(dataset, partition, name)).num_rows
+
+    def delete_matching(self, dataset: str, partition: dict[str, str], pattern: str) -> int:
+        """Delete files in one partition whose name matches a glob (without .parquet)."""
+        removed = 0
+        for f in self._folder(dataset, partition).glob(f"{pattern}.parquet"):
+            f.unlink()
+            removed += 1
+        return removed
+
     def write(self, df: pd.DataFrame, dataset: str, partition: dict[str, str], name: str,
               overwrite: bool = False) -> Path:
         path = self._path(dataset, partition, name)

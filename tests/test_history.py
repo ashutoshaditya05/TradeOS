@@ -4,7 +4,16 @@ import pytest
 
 from optagent.dhan.errors import DhanDataError, DhanInputError
 from optagent.dhan.parse import TimestampOffsetError
-from optagent.history import backfill_index, backfill_rolling, strike_label
+from datetime import timedelta
+
+from optagent.history import (
+    ROLLING_ANCHOR,
+    TooManyEmptyResults,
+    backfill_index,
+    backfill_rolling,
+    rolling_grid_start,
+    strike_label,
+)
 from optagent.storage import ParquetStore
 from tests.conftest import IST
 from tests.fakes import FakeDhanClient, make_candles
@@ -15,17 +24,69 @@ def test_strike_label(o, label):
     assert strike_label(o) == label
 
 
-def test_rolling_chunks_are_30_days_non_inclusive(settings, tmp_path):
+def test_rolling_chunks_on_fixed_grid(settings, tmp_path):
     client = FakeDhanClient()
     backfill_rolling(settings.indices["NIFTY"], date(2026, 1, 1), date(2026, 3, 1), 1, client, ParquetStore(tmp_path))
     calls = client.calls_of("rolling_option")
-    assert {(kw["start"], kw["end"]) for kw in calls} == {
-        (date(2026, 1, 1), date(2026, 1, 31)), (date(2026, 1, 31), date(2026, 3, 1))}
-    assert len(calls) == 12
+    starts = sorted({kw["start"] for kw in calls})
+    assert all((s - ROLLING_ANCHOR).days % 30 == 0 for s in starts)
+    assert date(2026, 1, 1) <= starts[0] < date(2026, 1, 31)
+    assert max(kw["end"] for kw in calls) == date(2026, 3, 1)
+    assert all(0 < (kw["end"] - kw["start"]).days <= 30 for kw in calls)
+    assert len(calls) == len(starts) * 6
     assert {kw["strike"] for kw in calls} == {"ATM-1", "ATM", "ATM+1"}
     assert {kw["option_type"] for kw in calls} == {"CE", "PE"}
     assert all(kw["exchange_segment"] == "NSE_FNO" and kw["expiry_flag"] == "WEEK" and kw["expiry_code"] == 1
                and kw["underlying_id"] == 13 for kw in calls)
+
+
+def test_rolling_resume_next_day_makes_no_new_calls(settings, tmp_path):
+    client = FakeDhanClient()
+    client.rolling_fn = _two_candles
+    store = ParquetStore(tmp_path)
+    g = rolling_grid_start(date(2026, 1, 15))
+    backfill_rolling(settings.indices["NIFTY"], g + timedelta(days=1), date(2026, 6, 1), 1, client, store)
+    client.calls.clear()
+    backfill_rolling(settings.indices["NIFTY"], g + timedelta(days=2), date(2026, 6, 1), 1, client, store)
+    assert client.calls_of("rolling_option") == []
+
+
+def test_rolling_extending_end_replaces_partial_chunk(settings, tmp_path):
+    client = FakeDhanClient()
+    client.rolling_fn = _two_candles
+    store = ParquetStore(tmp_path)
+    g = rolling_grid_start(date(2026, 3, 1))
+    backfill_rolling(settings.indices["NIFTY"], g, g + timedelta(days=40), 0, client, store)
+    backfill_rolling(settings.indices["NIFTY"], g, g + timedelta(days=60), 0, client, store)
+    second_chunk = g + timedelta(days=30)
+    calls = [kw for kw in client.calls_of("rolling_option") if kw["start"] == second_chunk]
+    assert {kw["end"] for kw in calls} == {g + timedelta(days=40), g + timedelta(days=60)}
+    folder = tmp_path / "rolling_1m" / "idx=NIFTY" / "flag=WEEK" / "code=1"
+    names = sorted(p.name for p in folder.glob(f"{second_chunk:%Y%m%d}_*"))
+    assert names == [f"{second_chunk:%Y%m%d}_CE_+0.parquet", f"{second_chunk:%Y%m%d}_PE_+0.parquet"]
+    out = store.read("rolling_1m")
+    assert not out.duplicated(["option_type", "offset", "ts"]).any()
+
+
+def test_rolling_stops_after_consecutive_empty(settings, tmp_path):
+    client = FakeDhanClient()  # every response empty
+    store = ParquetStore(tmp_path)
+    with pytest.raises(TooManyEmptyResults):
+        backfill_rolling(settings.indices["NIFTY"], date(2026, 1, 1), date(2026, 3, 1), 10, client, store)
+    assert len(client.calls_of("rolling_option")) == 20
+    assert store.read("rolling_1m").empty
+    assert not any((tmp_path / "rolling_1m").rglob("*.parquet"))
+
+
+def test_retry_empty_refetches_zero_row_files(settings, tmp_path):
+    client = FakeDhanClient()
+    store = ParquetStore(tmp_path)
+    g = rolling_grid_start(date(2026, 1, 15))
+    backfill_rolling(settings.indices["NIFTY"], g, g + timedelta(days=30), 0, client, store)
+    client.rolling_fn = _two_candles
+    client.calls.clear()
+    n = backfill_rolling(settings.indices["NIFTY"], g, g + timedelta(days=30), 0, client, store, retry_empty=True)
+    assert len(client.calls_of("rolling_option")) == 2 and n == 4
 
 
 def _two_candles(strike, option_type, start, end):
@@ -41,7 +102,8 @@ def test_rolling_writes_rows(settings, tmp_path):
     client = FakeDhanClient()
     client.rolling_fn = _two_candles
     store = ParquetStore(tmp_path)
-    n = backfill_rolling(settings.indices["SENSEX"], date(2026, 1, 1), date(2026, 1, 31), 0, client, store)
+    g = rolling_grid_start(date(2026, 1, 15))
+    n = backfill_rolling(settings.indices["SENSEX"], g, g + timedelta(days=30), 0, client, store)
     out = store.read("rolling_1m")
     assert n == len(out) == 4
     assert set(out.idx) == {"SENSEX"} and set(out.flag) == {"WEEK"} and set(out.code) == {"1"}
@@ -61,10 +123,11 @@ def test_rolling_resume_skips_existing(settings, tmp_path):
 def test_rolling_empty_marks_done(settings, tmp_path):
     client = FakeDhanClient()  # default: ce and pe are null
     store = ParquetStore(tmp_path)
-    backfill_rolling(settings.indices["NIFTY"], date(2026, 1, 1), date(2026, 1, 31), 1, client, store)
-    assert store.exists("rolling_1m", {"idx": "NIFTY", "flag": "WEEK", "code": "1"}, "20260101_PE_-1")
+    g = rolling_grid_start(date(2026, 1, 15))
+    backfill_rolling(settings.indices["NIFTY"], g, g + timedelta(days=30), 1, client, store)
+    assert store.exists("rolling_1m", {"idx": "NIFTY", "flag": "WEEK", "code": "1"}, f"{g:%Y%m%d}_PE_-1")
     client.calls.clear()
-    backfill_rolling(settings.indices["NIFTY"], date(2026, 1, 1), date(2026, 1, 31), 1, client, store)
+    backfill_rolling(settings.indices["NIFTY"], g, g + timedelta(days=30), 1, client, store)
     assert client.calls_of("rolling_option") == []
 
 
@@ -72,11 +135,12 @@ def test_rolling_data_error_marks_done(settings, tmp_path):
     client = FakeDhanClient()
     client.fail["rolling_option"] = lambda kw: DhanDataError("no data", "DH-907")
     store = ParquetStore(tmp_path)
-    assert backfill_rolling(settings.indices["SENSEX"], date(2021, 1, 1), date(2021, 1, 31), 0, client, store) == 0
-    assert store.exists("rolling_1m", {"idx": "SENSEX", "flag": "WEEK", "code": "1"}, "20210101_CE_+0")
+    g = rolling_grid_start(date(2021, 1, 15))
+    assert backfill_rolling(settings.indices["SENSEX"], g, g + timedelta(days=30), 0, client, store) == 0
+    assert store.exists("rolling_1m", {"idx": "SENSEX", "flag": "WEEK", "code": "1"}, f"{g:%Y%m%d}_CE_+0")
     client.calls.clear()
     client.fail.clear()
-    backfill_rolling(settings.indices["SENSEX"], date(2021, 1, 1), date(2021, 1, 31), 0, client, store)
+    backfill_rolling(settings.indices["SENSEX"], g, g + timedelta(days=30), 0, client, store)
     assert client.calls_of("rolling_option") == []
 
 
@@ -131,6 +195,6 @@ def test_rolling_input_error_stops_backfill(settings, tmp_path):
     client.fail["rolling_option"] = lambda kw: DhanInputError("bad values", "DH-905")
     store = ParquetStore(tmp_path)
     with pytest.raises(DhanInputError):
-        backfill_rolling(settings.indices["NIFTY"], date(2026, 1, 1), date(2026, 1, 31), 1, client, store)
+        backfill_rolling(settings.indices["NIFTY"], date(2026, 1, 1), date(2026, 3, 1), 1, client, store)
     assert store.read("rolling_1m").empty
     assert not (tmp_path / "rolling_1m").exists() or not any((tmp_path / "rolling_1m").rglob("*.parquet"))

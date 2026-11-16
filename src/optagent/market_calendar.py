@@ -11,6 +11,11 @@ def is_trading_day(day: date, s: Settings) -> bool:
     return day.weekday() < 5 and day not in s.holidays
 
 
+def holidays_known_for(year: int, s: Settings) -> bool:
+    """True when config/holidays.toml lists at least one holiday in that year."""
+    return any(h.year == year for h in s.holidays)
+
+
 def snapshot_minutes(day: date, s: Settings) -> list[datetime]:
     """Every minute from market open to market close, inclusive, as tz-aware times."""
     start = datetime.combine(day, s.market_open, tzinfo=s.timezone)

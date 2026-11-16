@@ -9,6 +9,7 @@ import os
 import sys
 import time
 from datetime import date, datetime, timedelta
+from datetime import time as clock_time
 from pathlib import Path
 
 import httpx
@@ -18,10 +19,11 @@ from optagent.config import Settings, load_settings
 from optagent.dhan.auth import Credentials, TokenProvider
 from optagent.dhan.client import DhanClient
 from optagent.dhan.errors import DhanAccessError, DhanAuthError, DhanInputError
-from optagent.eod import VIX_NAME, run_eod
-from optagent.health import FeedHealth
+from optagent.eod import VIX_NAME, catch_up_eod, eod_done, run_eod
+from optagent.health import FeedHealth, notify
 from optagent.history import backfill_index, backfill_rolling
-from optagent.market_calendar import is_trading_day
+from optagent.market_calendar import holidays_known_for, is_trading_day
+from optagent.power import keep_awake
 from optagent.recorder import Recorder
 from optagent.storage import ParquetStore
 
@@ -39,6 +41,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("login", help="log in to Dhan and check the Data API subscription")
     r = sub.add_parser("record", help="record today's option chain every minute, then save candles")
     r.add_argument("--date", type=date.fromisoformat, default=None)
+    r.add_argument("--force", action="store_true", help="run even if the recorder was stopped earlier today")
     e = sub.add_parser("eod", help="save 1-minute candles for a day")
     e.add_argument("--date", type=date.fromisoformat, required=True)
     b = sub.add_parser("backfill", help="download history (resumable)")
@@ -46,6 +49,9 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--underlying", choices=["NIFTY", "BANKNIFTY", "SENSEX", "VIX", "ALL"], default="ALL")
     b.add_argument("--start", type=date.fromisoformat, default=None)
     b.add_argument("--end", type=date.fromisoformat, default=None)
+    b.add_argument("--force", action="store_true", help="allow running during market hours")
+    b.add_argument("--allow-empty", action="store_true", help="accept long runs of empty answers (old SENSEX data)")
+    b.add_argument("--retry-empty", action="store_true", help="re-download chunks that were saved empty")
     sub.add_parser("status", help="show feed health and what data is stored")
     return p
 
@@ -93,20 +99,52 @@ def cmd_login(s: Settings) -> int:
     return 0
 
 
-def cmd_record(s: Settings, day: date | None) -> int:
+def _halted_reason(status_path: Path, day: date) -> str | None:
+    try:
+        data = json.loads(status_path.read_text(encoding="utf-8"))
+        if data.get("halted") and datetime.fromisoformat(data["updated_at"]).date() == day:
+            return str(data["halted"])
+    except (OSError, ValueError, KeyError):
+        pass
+    return None
+
+
+def cmd_record(s: Settings, day: date | None, force: bool = False) -> int:
     day = day or _now(s).date()
+    status_path = s.data_dir / "_status" / "recorder.json"
+    reason = None if force else _halted_reason(status_path, day)
+    if reason:
+        # Do not log in again and again (the scheduled task re-checks every 10 minutes): that could lock the account.
+        print(f"Recorder was stopped earlier today ({reason}). Fix the cause, then run: uv run optagent record --force")
+        return 0
+    if not holidays_known_for(day.year, s):
+        msg = (f"NSE holiday list for {day.year} is missing in config/holidays.toml; "
+               f"holidays would be recorded as normal days. Please add it.")
+        log.warning(msg)
+        notify("Holiday list missing", msg)
     _, client = _build_client(s)
     store = ParquetStore(s.data_dir)
-    health = FeedHealth(s.data_dir / "_status" / "recorder.json", s.stale_after_failures, s.frozen_after_minutes)
-    Recorder(s, client, store, health, now=lambda: _now(s), sleep=time.sleep).run_day(day)
-    if not is_trading_day(day, s):
-        return 0
-    eod_at = datetime.combine(day, s.market_close, tzinfo=s.timezone) + EOD_DELAY
-    wait = (eod_at - _now(s)).total_seconds()
-    if wait > 0:
-        log.info("waiting %.0f s before end-of-day candles", wait)
-        time.sleep(wait)
-    run_eod(day, s, client, store)
+    health = FeedHealth(status_path, s.stale_after_failures, s.frozen_after_minutes)
+    failures = 0
+    with keep_awake():
+        Recorder(s, client, store, health, now=lambda: _now(s), sleep=time.sleep).run_day(day)
+        first = next(iter(s.indices))
+        eod_needed = not (store.exists("index_1m", {"idx": first, "day": day.isoformat()}, "data")
+                          and eod_done(day, s, store))
+        if is_trading_day(day, s) and eod_needed:
+            eod_at = datetime.combine(day, s.market_close, tzinfo=s.timezone) + EOD_DELAY
+            wait = (eod_at - _now(s)).total_seconds()
+            if wait > 0:
+                log.info("waiting %.0f s before end-of-day candles", wait)
+                time.sleep(wait)
+            failures += run_eod(day, s, client, store)["failures"]
+        for _, result in catch_up_eod(s, client, store, day):
+            failures += result["failures"]
+    if failures:
+        msg = f"{failures} candle download(s) failed (day {day} or catch-up); see logs/"
+        log.error(msg)
+        notify("End-of-day data incomplete", msg)
+        return 1
     return 0
 
 
@@ -116,11 +154,19 @@ def cmd_eod(s: Settings, day: date) -> int:
     return 0
 
 
-def cmd_backfill(s: Settings, what: str, underlying: str, start: date | None, end: date | None) -> int:
+def cmd_backfill(s: Settings, what: str, underlying: str, start: date | None, end: date | None,
+                 force: bool = False, allow_empty: bool = False, retry_empty: bool = False) -> int:
     if what == "rolling" and underlying == "VIX":
         print("VIX has no options; use: optagent backfill index --underlying VIX", file=sys.stderr)
         return 2
-    end = end or _now(s).date()
+    now = _now(s)
+    busy_until = (datetime.combine(now.date(), s.market_close) + EOD_DELAY).time()
+    if not force and is_trading_day(now.date(), s) and clock_time(9, 0) <= now.time() <= busy_until:
+        print(f"Backfill shares Dhan's rate limit with the live recorder, so it does not run during market hours "
+              f"(09:00-{busy_until:%H:%M} on trading days). Run it in the evening or on a holiday, or pass --force.",
+              file=sys.stderr)
+        return 2
+    end = end or now.date()
     start = start or end - timedelta(days=365 * s.backfill_years)
     _, client = _build_client(s)
     store = ParquetStore(s.data_dir)
@@ -136,7 +182,8 @@ def cmd_backfill(s: Settings, what: str, underlying: str, start: date | None, en
             print(f"{VIX_NAME}: {n} index rows")
     else:
         for name in names:
-            n = backfill_rolling(s.indices[name], start, end, s.rolling_offsets, client, store)
+            n = backfill_rolling(s.indices[name], start, end, s.rolling_offsets, client, store,
+                                 allow_empty=allow_empty, retry_empty=retry_empty)
             print(f"{name}: {n} rolling rows")
     return 0
 
@@ -174,11 +221,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "login":
             return cmd_login(s)
         if args.command == "record":
-            return cmd_record(s, args.date)
+            return cmd_record(s, args.date, args.force)
         if args.command == "eod":
             return cmd_eod(s, args.date)
         if args.command == "backfill":
-            return cmd_backfill(s, args.what, args.underlying, args.start, args.end)
+            return cmd_backfill(s, args.what, args.underlying, args.start, args.end,
+                                args.force, args.allow_empty, args.retry_empty)
         return cmd_status(s)
     except DhanAccessError as exc:
         print(f"Data API not subscribed on this Dhan account (or segment not active): {exc}", file=sys.stderr)

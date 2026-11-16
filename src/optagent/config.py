@@ -66,9 +66,9 @@ def load_settings(settings_path: Path, holidays_path: Path | None = None) -> Set
     raw = _read_toml(settings_path)
     project_root = settings_path.parent.parent
     holidays_path = holidays_path or settings_path.parent / "holidays.toml"
-    holidays: frozenset[date] = frozenset()
-    if Path(holidays_path).exists():
-        holidays = frozenset(date.fromisoformat(d) for d in _read_toml(holidays_path).get("dates", []))
+    if not Path(holidays_path).exists():
+        raise FileNotFoundError(f"holidays file not found: {holidays_path} (the recorder needs NSE trading holidays)")
+    holidays = frozenset(date.fromisoformat(d) for d in _read_toml(holidays_path).get("dates", []))
 
     data_dir = Path(raw["data_dir"])
     if not data_dir.is_absolute():

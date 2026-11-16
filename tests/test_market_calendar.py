@@ -35,3 +35,9 @@ def test_next_snapshot_time(settings, now, expected):
 
 def test_next_snapshot_time_none_on_weekend(settings):
     assert next_snapshot_time(datetime(2026, 11, 21, 10, 0, tzinfo=IST), settings) is None
+
+
+def test_holidays_known_for(settings):
+    from optagent.market_calendar import holidays_known_for
+    assert holidays_known_for(2026, settings)
+    assert not holidays_known_for(2027, settings)

@@ -44,8 +44,66 @@ def test_input_error_prints_clear_message(tmp_path, capsys, monkeypatch):
     fake = FakeDhanClient()
     fake.fail["rolling_option"] = lambda kw: DhanInputError("bad values", "DH-905")
     monkeypatch.setattr(cli, "_build_client", lambda s: (None, fake))
+    _fixed_now(monkeypatch, 2026, 11, 17, 20, 0)  # evening: outside the market-hours guard
     rc = main(["--settings", _tmp_settings(tmp_path), "backfill", "rolling", "--underlying", "NIFTY",
                "--start", "2026-01-01", "--end", "2026-01-31"])
     assert rc == 2
     err = capsys.readouterr().err
     assert "DH-905" in err and "rejected" in err
+
+
+def _fixed_now(monkeypatch, *args):
+    from datetime import datetime
+    from optagent import cli
+    from tests.conftest import IST
+    monkeypatch.setattr(cli, "_now", lambda s: datetime(*args, tzinfo=IST))
+
+
+def _no_client(monkeypatch):
+    from optagent import cli
+
+    def boom(s):
+        raise AssertionError("must not log in")
+
+    monkeypatch.setattr(cli, "_build_client", boom)
+
+
+def test_record_skips_when_halted_today(tmp_path, monkeypatch, capsys):
+    import json
+    settings_path = _tmp_settings(tmp_path)
+    status = tmp_path / "data" / "_status" / "recorder.json"
+    status.parent.mkdir(parents=True)
+    status.write_text(json.dumps({"updated_at": "2026-11-17T09:00:30+05:30", "halted": "DhanAuthError: bad PIN"}))
+    _fixed_now(monkeypatch, 2026, 11, 17, 9, 10)
+    _no_client(monkeypatch)
+    assert main(["--settings", settings_path, "record"]) == 0
+    assert "stopped" in capsys.readouterr().out.lower()
+
+
+def test_backfill_refuses_during_market_hours(tmp_path, monkeypatch, capsys):
+    _fixed_now(monkeypatch, 2026, 11, 17, 10, 0)
+    _no_client(monkeypatch)
+    assert main(["--settings", _tmp_settings(tmp_path), "backfill", "index", "--underlying", "NIFTY"]) == 2
+    assert "market hours" in capsys.readouterr().err
+
+
+def test_backfill_allowed_with_force(tmp_path, monkeypatch):
+    from optagent import cli
+    from tests.fakes import FakeDhanClient
+    _fixed_now(monkeypatch, 2026, 11, 17, 10, 0)
+    fake = FakeDhanClient()
+    fake.intraday_fn = lambda **kw: {"open": [], "high": [], "low": [], "close": [], "volume": [], "timestamp": []}
+    monkeypatch.setattr(cli, "_build_client", lambda s: (None, fake))
+    assert main(["--settings", _tmp_settings(tmp_path), "backfill", "index", "--underlying", "NIFTY",
+                 "--start", "2026-11-10", "--end", "2026-11-12", "--force"]) == 0
+
+
+def test_record_warns_when_holidays_missing_for_year(tmp_path, monkeypatch):
+    from optagent import cli
+    from tests.fakes import FakeDhanClient
+    notes: list = []
+    monkeypatch.setattr(cli, "notify", lambda title, msg: notes.append((title, msg)))
+    monkeypatch.setattr(cli, "_build_client", lambda s: (None, FakeDhanClient()))
+    _fixed_now(monkeypatch, 2027, 1, 2, 9, 0)
+    assert main(["--settings", _tmp_settings(tmp_path), "record"]) == 0  # Saturday: nothing to record
+    assert any("2027" in msg for _, msg in notes)

@@ -69,3 +69,26 @@ def test_eod_rerun_overwrites(settings, tmp_path):
     second = run_eod(DAY, s, client, store)
     assert first == second
     assert len(store.read("option_1m")) == first["option_1m"]
+
+
+def test_eod_counts_failures(settings, tmp_path):
+    from optagent.dhan.errors import DhanServerError
+    s, client, store = _setup(settings, tmp_path, each_side=1)
+    _snap(store, 25600.0, 9, 15)
+    client.fail["intraday"] = lambda kw: (DhanServerError("HTTP 503")
+                                          if kw["instrument"] == "OPTIDX" and kw["security_id"] // 10 == 25600 else None)
+    result = run_eod(DAY, s, client, store)
+    assert result["failures"] == 2 and result["option_1m"] == 4 * 375
+
+
+def test_catch_up_runs_missed_days(settings, tmp_path):
+    from optagent.eod import catch_up_eod
+    s, client, store = _setup(settings, tmp_path, each_side=1)
+    raw = make_chain(25600.0, range(25000, 26501, 50))
+    df = parse_option_chain(raw, "NIFTY", date(2026, 11, 17), datetime(2026, 11, 16, 9, 15, tzinfo=IST), 20)
+    store.write(df, "snapshots", {"idx": "NIFTY", "day": "2026-11-16"}, "0915_20261117")
+    done = catch_up_eod(s, client, store, today=date(2026, 11, 17))
+    assert [d for d, _ in done] == [date(2026, 11, 16)]
+    assert store.exists("option_1m", {"idx": "NIFTY", "day": "2026-11-16"}, "data")
+    client.calls.clear()
+    assert catch_up_eod(s, client, store, today=date(2026, 11, 17)) == []

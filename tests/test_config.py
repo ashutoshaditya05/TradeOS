@@ -44,3 +44,10 @@ def test_holidays_loaded(tmp_path):
     hol.write_text('dates = ["2026-12-25"]\n', encoding="utf-8")
     s = load_settings(path, holidays_path=hol)
     assert date(2026, 12, 25) in s.holidays
+
+
+def test_missing_holidays_file_raises(tmp_path):
+    path = _copy_settings(tmp_path)
+    (tmp_path / "config" / "holidays.toml").unlink()
+    with pytest.raises(FileNotFoundError, match="holidays"):
+        load_settings(path)
